@@ -135,6 +135,60 @@ namespace mrs_lib
       return roots;
     }
 
+    Errorgraph::graph_t Errorgraph::get_graph()
+    {
+      build_graph();
+      graph_t graph;
+      graph.stamp = now_;
+      graph.elements.reserve(elements_.size());
+      for (const auto& el_ptr : elements_)
+      {
+        graph_element_t element{el_ptr->element_id, el_ptr->to_info(), {}, el_ptr->is_error_root()};
+        for (const auto* child : el_ptr->children)
+          element.waiting_for.push_back(child->element_id);
+        if (element.error_root)
+        {
+          const auto infos = el_ptr->to_root_infos();
+          graph.error_roots.insert(std::end(graph.error_roots), std::begin(infos), std::end(infos));
+        }
+        graph.elements.push_back(std::move(element));
+      }
+      return graph;
+    }
+
+    mrs_msgs::msg::Errorgraph Errorgraph::graph_t::to_msg() const
+    {
+      using graph_element_msg_t = mrs_msgs::msg::ErrorgraphGraphElement;
+      mrs_msgs::msg::Errorgraph ret;
+      ret.stamp = stamp;
+      ret.elements.reserve(elements.size());
+      for (const auto& element : elements)
+      {
+        graph_element_msg_t msg;
+        msg.id = element.id;
+        if (const auto* node = std::get_if<node_info_t>(&element.info))
+        {
+          msg.type = graph_element_msg_t::TYPE_NODE;
+          msg.source_node = node->source_node.to_msg();
+          msg.stamp = node->stamp;
+          msg.not_reporting = node->not_reporting;
+          for (const auto& error : node->errors)
+            msg.errors.push_back(error.to_msg());
+        } else
+        {
+          const auto& topic = std::get<topic_info_t>(element.info);
+          msg.type = graph_element_msg_t::TYPE_TOPIC;
+          msg.topic_name = topic.topic_name;
+          if (topic.expected_publisher.has_value())
+            msg.expected_publisher = topic.expected_publisher->to_msg();
+        }
+        msg.waiting_for.assign(element.waiting_for.begin(), element.waiting_for.end());
+        msg.error_root = element.error_root;
+        ret.elements.push_back(std::move(msg));
+      }
+      return ret;
+    }
+
     std::vector<Errorgraph::element_info_t> Errorgraph::find_roots()
     {
       build_graph();
@@ -224,14 +278,17 @@ namespace mrs_lib
           elements_, [&topic_name](const auto& el_ptr) { return el_ptr->type == element_t::type_t::topic && el_ptr->topic_name == topic_name; });
       if (elem_it == std::end(elements_))
         return std::nullopt;
-      return (*elem_it)->to_info();
+      auto* elem = elem_it->get();
+      elem->update_not_reporting(clock_->now());
+      return elem->to_info();
     }
 
     std::optional<Errorgraph::element_info_t> Errorgraph::find_element(const node_id_t& node_id)
     {
-      const auto* elem = find_node_element_mutable(node_id);
+      auto* elem = find_node_element_mutable(node_id);
       if (elem == nullptr)
         return std::nullopt;
+      elem->update_not_reporting(clock_->now());
       return elem->to_info();
     }
 
@@ -277,6 +334,11 @@ namespace mrs_lib
       // graph links were cleared above
       std::erase_if(elements_, [](const auto& el_ptr) { return el_ptr->type == element_t::type_t::topic && !el_ptr->waited_for; });
 
+      // evaluate all elements at one time, so that a node cannot stop reporting in the middle of a query
+      now_ = clock_->now();
+      for (const auto& el_ptr : elements_)
+        el_ptr->update_not_reporting(now_);
+
       // link each topic that someone waits for to its expected publisher if the publisher is not healthy; if the
       // publisher is healthy, unknown or not in the graph, it isn't the cause of the missing topic, so the topic itself
       // stays the root
@@ -318,6 +380,8 @@ namespace mrs_lib
       element->errors.clear();
       for (const auto& error_msg : msg.errors)
         element->errors.emplace_back(error_msg);
+
+      element->update_not_reporting(clock_->now());
       graph_up_to_date_ = false;
 
       return element->to_info();
