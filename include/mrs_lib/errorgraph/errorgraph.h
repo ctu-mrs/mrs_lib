@@ -36,15 +36,14 @@ namespace mrs_lib
      * 2. Feed each received message to \ref add_element_from_msg().
      * 3. Query the graph using \ref find_error_roots(), \ref find_dependency_roots(), etc., or take a snapshot of the whole
      *    graph using \ref get_graph() (e.g. to publish it as a message).
-     * 4. Optionally export the graph in DOT format using \ref write_dot() for visualization.
      *
      * \note **Return types:** Query methods return \ref element_info_t (a `std::variant<node_info_t, topic_info_t>`)
      * which contains a copy of the element's data.
      * Use std::get<node_info_t>(element_info) or std::get<topic_info_t>(element_info) to access the specific type.
      *
      * \see ErrorPublisher for the publishing side that nodes use to report errors.
-     * \see ErroGraphViewer at https://github.com/ctu-mrs/mrs_errorgraph_viewer/blob/ros2/src/errorgraph_viewer.cpp
-     * for an example of using the Errorgraph and visualizing it.
+     * \see mrs_errorgraph_viewer at https://github.com/ctu-mrs/mrs_errorgraph_viewer, which draws the graph that
+     * DiagnosticsManager publishes from \ref get_graph().
      */
     class Errorgraph
     {
@@ -397,12 +396,6 @@ namespace mrs_lib
       size_t last_element_id = 0;
 
     public:
-      /**
-       * \brief Write the graph in Graphviz DOT format.
-       * \param os  Output stream to write the DOT representation to.
-       */
-      void write_dot(std::ostream& os);
-
       /**
        * \brief Find the root-cause elements blocking the given node.
        *

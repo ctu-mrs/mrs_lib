@@ -546,9 +546,11 @@ TEST_F(ErrorgraphTest, topic_no_longer_waited_for_is_not_linked_to_publisher)
 
   // the topic itself is gone
   EXPECT_FALSE(graph_->find_element("/some/topic").has_value());
-  std::ostringstream oss;
-  graph_->write_dot(oss);
-  EXPECT_EQ(oss.str().find("/some/topic"), std::string::npos);
+  const auto graph = graph_->get_graph();
+  EXPECT_TRUE(std::none_of(graph.elements.begin(), graph.elements.end(), [](const auto& element) {
+    const auto* topic = std::get_if<Errorgraph::topic_info_t>(&element.info);
+    return topic != nullptr && topic->topic_name == "/some/topic";
+  }));
 }
 
 //}
@@ -1183,38 +1185,6 @@ TEST_F(ErrorgraphTest, find_element_returns_nullopt_for_nonexistent)
 }
 
 //}
-/* TEST: write_dot does not print a bogus age for topic elements //{ */
-
-TEST_F(ErrorgraphTest, write_dot_omits_age_for_topic_elements)
-{
-  // A node waiting for a topic creates a topic element as an intermediate vertex. Topic elements
-  // never go through add_element_from_msg(), so their stamp is never updated -- write_dot() must
-  // not print a meaningless "age:" line for them.
-  auto msg = create_element_msg("waiting_node", "component", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC, "/some/topic"}});
-  graph_->add_element_from_msg(msg);
-
-  std::ostringstream oss;
-  graph_->write_dot(oss);
-  const std::string dot = oss.str();
-
-  ASSERT_NE(dot.find("waiting_node"), std::string::npos);
-  ASSERT_NE(dot.find("/some/topic"), std::string::npos);
-  // Exactly one "age:" should appear -- for the reporting node, not for the topic vertex.
-  const size_t age_count = [&dot]() {
-    size_t count = 0;
-    size_t pos = 0;
-    while ((pos = dot.find("age:", pos)) != std::string::npos)
-    {
-      ++count;
-      pos += 4;
-    }
-    return count;
-  }();
-  EXPECT_EQ(age_count, 1);
-}
-
-//}
-
 /* TEST: get_graph() snapshot //{ */
 
 namespace
