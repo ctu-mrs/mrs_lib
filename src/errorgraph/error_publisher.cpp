@@ -1,5 +1,10 @@
 #include <mrs_lib/errorgraph/error_publisher.h>
 
+#include <algorithm>
+#include <atomic>
+#include <memory>
+#include <random>
+
 #if USE_ROS_TIMER == 1
 using TimerType = mrs_lib::ROSTimer;
 #else
@@ -22,13 +27,36 @@ namespace mrs_lib
       mrs_lib::TimerHandlerOptions timer_opts_start;
 
       timer_opts_start.node = node_;
-      timer_opts_start.autostart = true;
+      timer_opts_start.autostart = false;
       timer_opts_start.callback_group = cbkgrp_timers_;
 
       {
-        auto callback_fcn = [this]() { publishErrors(); };
+        // start at a random phase of the period, so that the publishers started together (e.g. all nodes of a container at sim time 0)
+        // do not publish at the same instant, rmw_zenoh drops messages published concurrently from one process on one topic
+        // (https://github.com/ros2/rmw_zenoh/issues/1120); the first period is in [period, 2*period), so the first publication is not
+        // earlier than without the random phase
+        const std::chrono::nanoseconds period = publish_period.period();
 
-        timer_publisher_ = std::make_unique<TimerType>(timer_opts_start, publish_period, callback_fcn);
+        std::mt19937 generator(std::random_device{}());
+        std::uniform_int_distribution<std::chrono::nanoseconds::rep> distribution(0, std::max<std::chrono::nanoseconds::rep>(period.count() - 1, 0));
+        const std::chrono::nanoseconds first_period = period + std::chrono::nanoseconds(distribution(generator));
+
+        // shared by all copies of the callback (ROSTimer keeps more than one)
+        auto first_tick = std::make_shared<std::atomic<bool>>(true);
+
+        auto callback_fcn = [this, period, first_tick]() {
+          // after the random first period, continue with the regular one
+          if (first_tick->exchange(false))
+          {
+            timer_publisher_->setPeriod(rclcpp::Duration(period));
+          }
+          publishErrors();
+        };
+
+        timer_publisher_ = std::make_unique<TimerType>(timer_opts_start, rclcpp::Rate(first_period), callback_fcn);
+
+        // start the timer only after timer_publisher_ is set, the callback uses it
+        timer_publisher_->start();
       }
     };
 

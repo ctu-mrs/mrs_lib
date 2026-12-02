@@ -42,7 +42,7 @@ namespace mrs_lib
        * \param clock            The clock used for timestamping the published error messages.
        * \param node_name        Name of the ROS node used for filling out the node_id in the published error messages.
        * \param component_name   Name of the component used for filling out the node_id in the published error messages.
-       * \param publish_period   How often will the aggregated errors be published.
+       * \param publish_period   How often will the aggregated errors be published (the first time after a random one to two periods).
        */
       ErrorPublisher(const rclcpp::Node::SharedPtr node, const rclcpp::Clock::SharedPtr clock, const std::string& node_name, const std::string& component_name,
                      const rclcpp::Rate& publish_period = rclcpp::Rate(1.0));
