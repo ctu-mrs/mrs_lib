@@ -320,6 +320,13 @@ namespace mrs_lib
 
       std::vector<element_t*> find_elements_waited_for(const element_t& by_element);
 
+      /// \brief Whether a node has a problem (an error, a wait, or it is not reporting) that nothing in \p waited_for explains (a
+      /// topic or a node with a problem would); false for a healthy node.
+      static bool has_unexplained_problem(const element_t& node, const std::vector<element_t*>& waited_for);
+
+      /// \brief Whether \ref find_error_roots() reports this element (the graph must be built).
+      static bool is_error_root(const element_t& element);
+
       element_t* find_element_mutable(const std::string& topic_name);
 
       element_t* find_element_mutable(const node_id_t& node_id);
@@ -338,8 +345,9 @@ namespace mrs_lib
       ///
       /// The returned vector is this walk's own notion of "roots", used directly by
       /// \ref find_dependency_roots() (and, via \ref element_t::loop_root, by \ref find_roots()
-      /// and \ref find_error_roots() too): it contains every visited element that carries a
-      /// genuine error alongside (or instead of) its "waiting for" entries, plus, for each
+      /// and \ref find_error_roots() too): it contains every visited topic that does not wait for
+      /// its expected publisher and every visited node with a problem that nothing it waits for
+      /// explains (see \ref has_unexplained_problem()), plus, for each
       /// genuine dependency loop, every element that is a member of that loop (marked via \ref
       /// element_t::loop_root) -- so that a pure wait-cycle with no error anywhere in it still
       /// surfaces in the output instead of silently disappearing.
@@ -368,9 +376,9 @@ namespace mrs_lib
        * \brief Find the root-cause elements blocking the given node.
        *
        * Traverses the dependency graph from the specified node, following "waiting for" edges.
-       * An element is returned as a root cause if it doesn't depend on anything else, or if it
-       * carries a genuine error of its own -- even while it also depends on something else, in
-       * which case traversal continues past it to find further root causes down the chain too.
+       * A node is returned as a root cause as in find_error_roots(): if it has a problem that nothing it waits for explains,
+       * so a healthy node never is. A genuine error of its own makes it a root cause even while it also depends on something
+       * else, in which case traversal continues past it to find further root causes down the chain too.
        * A topic is handled as in find_error_roots().
        * If a genuine dependency loop is encountered (see \ref DFS()), every element that is a
        * member of that loop is returned as well, not just one representative -- so a 3-element
@@ -385,20 +393,19 @@ namespace mrs_lib
       /**
        * \brief Find all root-cause elements across the entire graph.
        *
-       * An element is excluded only if all of its errors are "waiting for" dependencies (see \ref
-       * element_t::is_only_waiting_for()); an element with at least one genuine
-       * error, or with no dependency at all, is always included. Unlike \ref find_roots(), a healthy
-       * (no-error, actively-reporting) element with no other element waiting on it is also excluded,
-       * to avoid reporting uninteresting leaves as "root causes". As with \ref find_roots(), every
-       * element that is a member of a genuine dependency loop (no genuine error anywhere in the
-       * loop) is included too, consistent with \ref find_dependency_roots() -- see \ref DFS().
+       * A node is included if it has a problem (an error, a wait, or it is not reporting) that nothing it waits for explains:
+       * it has a genuine error (not only "waiting for", see \ref element_t::is_only_waiting_for()), it is not reporting
+       * and waits for nothing, or all it waits for are healthy (no-error, actively-reporting) nodes. A healthy node is never
+       * included, even if other elements wait for it (unlike in \ref find_roots()). As with
+       * \ref find_roots(), every element that is a member of a genuine dependency loop (no genuine error anywhere in the
+       * loop) is included too -- see \ref DFS().
        *
        * A topic that nodes are waiting for is a root if its expected publisher is unknown, not in the graph, or healthy
        * (reporting without errors); it is then returned once per waiting node, attributed to that node (\ref
        * topic_info_t::source_node). If the expected publisher has errors, is waiting for something or is not reporting,
        * the publisher's roots are returned instead.
        *
-       * \return  Copies of elements that have errors and are not blocked by other elements.
+       * \return  Copies of the elements whose problems are not explained by what they wait for.
        */
       std::vector<element_info_t> find_error_roots();
 

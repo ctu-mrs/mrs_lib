@@ -47,16 +47,15 @@ namespace mrs_lib
         elem->visited = true;
         elem->on_stack = true;
 
-        // an element is a root if it doesn't depend on anything else, or if it carries a genuine
-        // error of its own even while also waiting for something else (that error would otherwise
-        // be silently skipped as the DFS walks past it toward its dependency); every member of a
-        // genuine dependency loop is also added as a root below (and marked via \ref
-        // element_t::loop_root), so that a pure wait-cycle with no genuine error anywhere in it
-        // doesn't vanish from the output either
-        if (!elem->is_only_waiting_for())
+        // a topic is a root if it does not wait for its expected publisher, a node if it has a problem that nothing it waits for
+        // explains (a genuine error of its own is a root even while the node also waits for something else, and the walk continues
+        // past it); every member of a genuine dependency loop is also added as a root below (and marked via \ref
+        // element_t::loop_root), so that a pure wait-cycle with no genuine error anywhere in it doesn't vanish from the output either
+        auto waited_for = find_elements_waited_for(*elem);
+        if (elem->type == element_t::type_t::topic ? !elem->is_only_waiting_for() : has_unexplained_problem(*elem, waited_for))
           roots.push_back(elem);
 
-        stack.push_back(frame_t{elem, find_elements_waited_for(*elem), 0});
+        stack.push_back(frame_t{elem, std::move(waited_for), 0});
       };
 
       push_frame(from);
@@ -121,13 +120,39 @@ namespace mrs_lib
       graph_up_to_date_ = true;
     }
 
+    bool Errorgraph::has_unexplained_problem(const element_t& node, const std::vector<element_t*>& waited_for)
+    {
+      // a healthy node has no problem
+      if (node.is_no_error())
+        return false;
+
+      // a problem of its own (not only waits)
+      if (!node.is_only_waiting_for())
+        return true;
+
+      // only waits: unexplained if nothing it waits for explains the wait (a topic or a node with a problem would)
+      const auto explains_wait = [](const element_t* child) { return child->type == element_t::type_t::topic || !child->is_no_error(); };
+      return std::none_of(waited_for.begin(), waited_for.end(), explains_wait);
+    }
+
+    bool Errorgraph::is_error_root(const element_t& element)
+    {
+      // a topic is a root when someone waits for it and its expected publisher is not unhealthy (see element_t::unhealthy_publisher),
+      // or when it is in a loop
+      if (element.type == element_t::type_t::topic)
+        return !element.parents.empty() && (!element.is_only_waiting_for() || element.loop_root);
+
+      // a node in a loop of waits, or with a problem that nothing it waits for explains (so a healthy node is never a root)
+      return element.loop_root || has_unexplained_problem(element, element.children);
+    }
+
     std::vector<Errorgraph::element_info_t> Errorgraph::find_error_roots()
     {
       build_graph();
       std::vector<element_info_t> roots;
       for (const auto& el_ptr : elements_)
       {
-        if ((!el_ptr->is_only_waiting_for() || el_ptr->loop_root) && (!el_ptr->is_no_error() || !el_ptr->parents.empty()))
+        if (is_error_root(*el_ptr))
         {
           const auto infos = el_ptr->to_infos();
           roots.insert(std::end(roots), std::begin(infos), std::end(infos));

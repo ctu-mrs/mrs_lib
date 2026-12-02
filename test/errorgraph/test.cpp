@@ -229,9 +229,8 @@ TEST_F(ErrorgraphTest, find_error_roots_chain_of_dependencies)
 
 TEST_F(ErrorgraphTest, find_error_roots_waiting_with_no_error_dependency)
 {
-  // node2 is waiting for node1, but node1 reports no errors.
-  // Even though node1 thinks it's OK, node2 is depending on it,
-  // so node1 should be identified as a root cause.
+  // node2 is waiting for node1, but node1 reports no errors: nothing node2 waits for explains the wait, so node2 is the root (a healthy
+  // node is never a root, like a healthy expected publisher of a topic)
   auto msg1 = create_element_msg("node1", "comp1", {});
   auto msg2 = create_element_msg("node2", "comp2", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node1.comp1"}});
 
@@ -240,10 +239,65 @@ TEST_F(ErrorgraphTest, find_error_roots_waiting_with_no_error_dependency)
 
   auto roots = graph_->find_error_roots();
 
-  // node1 should be a root because node2 depends on it
   ASSERT_EQ(roots.size(), 1);
   const auto& info = std::get<Errorgraph::node_info_t>(roots[0]);
-  EXPECT_EQ(info.source_node.node, "node1");
+  EXPECT_EQ(info.source_node.node, "node2");
+}
+
+//}
+
+/* TEST: find_error_roots with waiting node, one healthy and one broken dependency //{ */
+
+TEST_F(ErrorgraphTest, find_error_roots_waiting_for_healthy_and_broken_reports_broken)
+{
+  // the broken node explains the wait, so it is the only root
+  graph_->add_element_from_msg(create_element_msg("healthy", "comp", {}));
+  graph_->add_element_from_msg(create_element_msg("broken", "comp", {{errorgraph_error_msg_t::TYPE_GENERAL, "BROKEN"}}));
+  graph_->add_element_from_msg(create_element_msg(
+      "waiter", "comp", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "healthy.comp"}, {errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "broken.comp"}}));
+
+  auto roots = graph_->find_error_roots();
+
+  ASSERT_EQ(roots.size(), 1);
+  const auto& info = std::get<Errorgraph::node_info_t>(roots[0]);
+  EXPECT_EQ(info.source_node.node, "broken");
+}
+
+//}
+
+/* TEST: find_error_roots with a chain ending at a healthy node //{ */
+
+TEST_F(ErrorgraphTest, find_error_roots_chain_ending_at_healthy_node_reports_last_waiter)
+{
+  // node3 -> node2 -> healthy node1: node2's wait is not explained, node3's is (by node2)
+  graph_->add_element_from_msg(create_element_msg("node1", "comp1", {}));
+  graph_->add_element_from_msg(create_element_msg("node2", "comp2", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node1.comp1"}}));
+  graph_->add_element_from_msg(create_element_msg("node3", "comp3", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node2.comp2"}}));
+
+  auto roots = graph_->find_error_roots();
+
+  ASSERT_EQ(roots.size(), 1);
+  const auto& info = std::get<Errorgraph::node_info_t>(roots[0]);
+  EXPECT_EQ(info.source_node.node, "node2");
+}
+
+//}
+
+/* TEST: find_error_roots with a not reporting node waiting for a healthy node //{ */
+
+TEST_F(ErrorgraphTest, find_error_roots_not_reporting_waiter_of_healthy_node_is_root)
+{
+  graph_->add_element_from_msg(create_element_msg("healthy", "comp", {}));
+  auto waiter_msg = create_element_msg("waiter", "comp", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "healthy.comp"}});
+  waiter_msg.stamp = rclcpp::Time(static_cast<uint64_t>(0), RCL_ROS_TIME); // long ago
+  graph_->add_element_from_msg(waiter_msg);
+
+  auto roots = graph_->find_error_roots();
+
+  ASSERT_EQ(roots.size(), 1);
+  const auto& info = std::get<Errorgraph::node_info_t>(roots[0]);
+  EXPECT_EQ(info.source_node.node, "waiter");
+  EXPECT_TRUE(info.not_reporting);
 }
 
 //}
@@ -673,6 +727,36 @@ TEST_F(ErrorgraphTest, find_dependency_roots_simple_chain)
   ASSERT_EQ(roots.size(), 1);
   const auto& info = std::get<Errorgraph::node_info_t>(roots[0]);
   EXPECT_EQ(info.source_node.node, "node1");
+}
+
+//}
+
+/* TEST: find_dependency_roots with a chain ending at a healthy node //{ */
+
+TEST_F(ErrorgraphTest, find_dependency_roots_chain_ending_at_healthy_node_reports_last_waiter)
+{
+  // node3 -> node2 -> healthy node1: as in find_error_roots(), node2 is the root, not the healthy node1
+  graph_->add_element_from_msg(create_element_msg("node1", "comp1", {}));
+  graph_->add_element_from_msg(create_element_msg("node2", "comp2", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node1.comp1"}}));
+  graph_->add_element_from_msg(create_element_msg("node3", "comp3", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node2.comp2"}}));
+
+  auto roots = graph_->find_dependency_roots({"node3", "comp3"});
+
+  ASSERT_EQ(roots.size(), 1);
+  const auto& info = std::get<Errorgraph::node_info_t>(roots[0]);
+  EXPECT_EQ(info.source_node.node, "node2");
+}
+
+//}
+
+/* TEST: find_dependency_roots of a healthy node //{ */
+
+TEST_F(ErrorgraphTest, find_dependency_roots_of_healthy_node_is_empty)
+{
+  // nothing blocks a healthy node
+  graph_->add_element_from_msg(create_element_msg("node1", "comp1", {}));
+
+  EXPECT_TRUE(graph_->find_dependency_roots({"node1", "comp1"}).empty());
 }
 
 //}
