@@ -1215,6 +1215,169 @@ TEST_F(ErrorgraphTest, write_dot_omits_age_for_topic_elements)
 
 //}
 
+/* TEST: get_graph() snapshot //{ */
+
+namespace
+{
+  // compares two lists of roots through their messages and not_reporting, index by index
+  void expect_same_roots(const std::vector<Errorgraph::element_info_t>& a, const std::vector<Errorgraph::element_info_t>& b)
+  {
+    ASSERT_EQ(a.size(), b.size());
+    for (size_t i = 0; i < a.size(); i++)
+    {
+      ASSERT_EQ(a[i].index(), b[i].index());
+      const auto msg = [](const auto& info) { return std::visit([](const auto& x) { return x.to_msg(); }, info); };
+      const auto not_reporting = [](const auto& info) { return std::visit([](const auto& x) { return x.not_reporting; }, info); };
+      EXPECT_EQ(msg(a[i]), msg(b[i])) << "root " << i;
+      EXPECT_EQ(not_reporting(a[i]), not_reporting(b[i])) << "root " << i;
+    }
+  }
+
+  const Errorgraph::graph_element_t* find_node(const Errorgraph::graph_t& graph, const std::string& node)
+  {
+    for (const auto& element : graph.elements)
+      if (const auto* info = std::get_if<Errorgraph::node_info_t>(&element.info); info != nullptr && info->source_node.node == node)
+        return &element;
+    return nullptr;
+  }
+
+  const Errorgraph::graph_element_t* find_topic(const Errorgraph::graph_t& graph, const std::string& topic)
+  {
+    for (const auto& element : graph.elements)
+      if (const auto* info = std::get_if<Errorgraph::topic_info_t>(&element.info); info != nullptr && info->topic_name == topic)
+        return &element;
+    return nullptr;
+  }
+} // namespace
+
+TEST_F(ErrorgraphTest, get_graph_elements_and_edges)
+{
+  graph_->add_element_from_msg(create_waiting_for_topic_msg("waiting_node", "component", "/t", "publisher", "main"));
+  graph_->add_element_from_msg(create_element_msg("publisher", "main"));
+
+  const auto graph = graph_->get_graph();
+
+  ASSERT_EQ(graph.elements.size(), 3);
+  const auto* waiting = find_node(graph, "waiting_node");
+  const auto* publisher = find_node(graph, "publisher");
+  const auto* topic = find_topic(graph, "/t");
+  ASSERT_NE(waiting, nullptr);
+  ASSERT_NE(publisher, nullptr);
+  ASSERT_NE(topic, nullptr);
+  EXPECT_EQ(waiting->waiting_for, std::vector<size_t>{topic->id});
+  EXPECT_TRUE(topic->waiting_for.empty());
+  EXPECT_TRUE(topic->error_root);
+  EXPECT_FALSE(waiting->error_root);
+  EXPECT_FALSE(publisher->error_root);
+  for (const auto& element : graph.elements)
+    for (const auto id : element.waiting_for)
+      EXPECT_TRUE(std::any_of(graph.elements.begin(), graph.elements.end(), [id](const auto& other) { return other.id == id; }));
+}
+
+TEST_F(ErrorgraphTest, get_graph_error_roots_match_find_error_roots)
+{
+  const auto check = [this]() {
+    const auto graph = graph_->get_graph();
+    const auto roots = graph_->find_error_roots();
+    expect_same_roots(graph.error_roots, roots);
+    // the elements flagged as roots are exactly the ones the roots come from
+    std::vector<Errorgraph::element_info_t> flagged;
+    for (const auto& element : graph.elements)
+    {
+      if (!element.error_root)
+        continue;
+      if (std::holds_alternative<Errorgraph::node_info_t>(element.info))
+      {
+        flagged.push_back(element.info);
+      } else
+      {
+        // a topic root is reported once per node waiting for it
+        for (const auto& root : roots)
+          if (const auto* topic = std::get_if<Errorgraph::topic_info_t>(&root);
+              topic != nullptr && topic->topic_name == std::get<Errorgraph::topic_info_t>(element.info).topic_name)
+            flagged.push_back(root);
+      }
+    }
+    EXPECT_EQ(flagged.size(), roots.size());
+  };
+
+  // (a) topic expected from a healthy publisher
+  graph_->add_element_from_msg(create_waiting_for_topic_msg("waiting_node", "component", "/t", "publisher", "main"));
+  graph_->add_element_from_msg(create_element_msg("publisher", "main"));
+  check();
+
+  // (b) topic expected from an unhealthy publisher
+  graph_ = std::make_unique<Errorgraph>(clock_);
+  graph_->add_element_from_msg(create_element_msg("publisher", "main", {{errorgraph_error_msg_t::TYPE_GENERAL, "BROKEN"}}));
+  graph_->add_element_from_msg(create_waiting_for_topic_msg("waiting_node", "component", "/t", "publisher", "main"));
+  check();
+
+  // (c) waiting_node -> /some/topic (expected from publisher_node) -> publisher_node -> broken_node
+  graph_ = std::make_unique<Errorgraph>(clock_);
+  graph_->add_element_from_msg(create_waiting_for_topic_msg("waiting_node", "component", "/some/topic", "publisher_node", "publisher_comp"));
+  graph_->add_element_from_msg(
+      create_element_msg("publisher_node", "publisher_comp", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "broken_node.broken_comp"}}));
+  graph_->add_element_from_msg(create_element_msg("broken_node", "broken_comp", {{errorgraph_error_msg_t::TYPE_GENERAL, "BROKEN"}}));
+  check();
+
+  // (d) a loop: a waits for b, b waits for a
+  graph_ = std::make_unique<Errorgraph>(clock_);
+  graph_->add_element_from_msg(create_element_msg("a", "main", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "b.main"}}));
+  graph_->add_element_from_msg(create_element_msg("b", "main", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "a.main"}}));
+  check();
+  EXPECT_FALSE(graph_->get_graph().error_roots.empty());
+}
+
+TEST_F(ErrorgraphTest, get_graph_not_reporting)
+{
+  auto msg = create_element_msg("stale", "main");
+  msg.stamp = clock_->now() - rclcpp::Duration::from_seconds(10.0);
+  graph_->add_element_from_msg(msg);
+
+  const auto graph = graph_->get_graph();
+
+  ASSERT_EQ(graph.elements.size(), 1);
+  ASSERT_TRUE(std::holds_alternative<Errorgraph::node_info_t>(graph.elements[0].info));
+  EXPECT_TRUE(std::get<Errorgraph::node_info_t>(graph.elements[0].info).not_reporting);
+  const auto graph_msg = graph.to_msg();
+  ASSERT_EQ(graph_msg.elements.size(), 1);
+  EXPECT_TRUE(graph_msg.elements[0].not_reporting);
+}
+
+TEST_F(ErrorgraphTest, graph_to_msg)
+{
+  graph_->add_element_from_msg(create_waiting_for_topic_msg("waiting_node", "component", "/t", "publisher", "main"));
+  graph_->add_element_from_msg(create_element_msg("publisher", "main"));
+
+  const auto graph = graph_->get_graph();
+  const auto msg = graph.to_msg();
+
+  EXPECT_EQ(rclcpp::Time(msg.stamp, graph.stamp.get_clock_type()), graph.stamp);
+  ASSERT_EQ(msg.elements.size(), graph.elements.size());
+  for (size_t i = 0; i < msg.elements.size(); i++)
+  {
+    EXPECT_EQ(msg.elements[i].id, graph.elements[i].id);
+    EXPECT_EQ(std::vector<size_t>(msg.elements[i].waiting_for.begin(), msg.elements[i].waiting_for.end()), graph.elements[i].waiting_for);
+    EXPECT_EQ(msg.elements[i].error_root, graph.elements[i].error_root);
+  }
+
+  const auto waiting = std::find_if(msg.elements.begin(), msg.elements.end(), [](const auto& e) { return e.source_node.node == "waiting_node"; });
+  ASSERT_NE(waiting, msg.elements.end());
+  EXPECT_EQ(waiting->type, mrs_msgs::msg::ErrorgraphGraphElement::TYPE_NODE);
+  EXPECT_EQ(waiting->source_node.component, "component");
+  ASSERT_EQ(waiting->errors.size(), 1);
+  EXPECT_EQ(waiting->errors[0].type, errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC);
+
+  const auto topic = std::find_if(msg.elements.begin(), msg.elements.end(), [](const auto& e) { return e.topic_name == "/t"; });
+  ASSERT_NE(topic, msg.elements.end());
+  EXPECT_EQ(topic->type, mrs_msgs::msg::ErrorgraphGraphElement::TYPE_TOPIC);
+  EXPECT_EQ(topic->expected_publisher.node, "publisher");
+  EXPECT_EQ(topic->expected_publisher.component, "main");
+  EXPECT_TRUE(topic->error_root);
+}
+
+//}
+
 int main(int argc, char** argv)
 {
   rclcpp::init(argc, argv);

@@ -14,6 +14,7 @@
 
 #include <mrs_msgs/msg/errorgraph_error.hpp>
 #include <mrs_msgs/msg/errorgraph_element.hpp>
+#include <mrs_msgs/msg/errorgraph.hpp>
 
 namespace mrs_lib
 {
@@ -33,7 +34,8 @@ namespace mrs_lib
      * Typical usage:
      * 1. Subscribe to error messages from all nodes in the system.
      * 2. Feed each received message to \ref add_element_from_msg().
-     * 3. Query the graph using \ref find_error_roots(), \ref find_dependency_roots(), etc.
+     * 3. Query the graph using \ref find_error_roots(), \ref find_dependency_roots(), etc., or take a snapshot of the whole
+     *    graph using \ref get_graph() (e.g. to publish it as a message).
      * 4. Optionally export the graph in DOT format using \ref write_dot() for visualization.
      *
      * \note **Return types:** Query methods return \ref element_info_t (a `std::variant<node_info_t, topic_info_t>`)
@@ -51,7 +53,7 @@ namespace mrs_lib
        * \brief Construct an empty Errorgraph.
        * \param clock  Clock used for timestamping and staleness detection.
        */
-      explicit Errorgraph(rclcpp::Clock::SharedPtr clock) : clock_(clock)
+      explicit Errorgraph(rclcpp::Clock::SharedPtr clock) : clock_(clock), now_(static_cast<int64_t>(0), clock->get_clock_type())
       {
       }
 
@@ -184,6 +186,30 @@ namespace mrs_lib
       /// \brief Type-safe variant representing either a node or topic element info.
       using element_info_t = std::variant<node_info_t, topic_info_t>;
 
+      /* graph_t //{ */
+
+      /// \brief One element of a \ref graph_t snapshot.
+      struct graph_element_t
+      {
+        size_t id;                       ///< ID of the element, unique within the graph; a node keeps it across snapshots, a topic may not.
+        element_info_t info;             ///< The element's data, as \ref find_element() returns it.
+        std::vector<size_t> waiting_for; ///< IDs of the elements this element is waiting for.
+        bool error_root;                 ///< Whether \ref find_error_roots() reports this element.
+      };
+
+      /// \brief A snapshot of the whole graph, taken by \ref get_graph().
+      struct graph_t
+      {
+        rclcpp::Time stamp;                      ///< When the snapshot was taken.
+        std::vector<graph_element_t> elements;   ///< All elements of the graph.
+        std::vector<element_info_t> error_roots; ///< What \ref find_error_roots() returned when the snapshot was taken.
+
+        /// \brief Convert to a ROS message.
+        mrs_msgs::msg::Errorgraph to_msg() const;
+      };
+
+      //}
+
       /* element_t //{ */
 
       /**
@@ -214,7 +240,8 @@ namespace mrs_lib
         /// The expected publisher's element if it exists and is not healthy (only meaningful if type == topic): the topic is
         /// then only waiting for it, so the roots are searched further in the publisher. Set by \ref Errorgraph::prepare_graph().
         element_t* unhealthy_publisher = nullptr;
-        bool waited_for = false; ///< Whether a node is waiting for this topic (only meaningful if type == topic). Set by \ref Errorgraph::prepare_graph().
+        bool waited_for = false;    ///< Whether a node is waiting for this topic (only meaningful if type == topic). Set by \ref Errorgraph::prepare_graph().
+        bool not_reporting = false; ///< Whether this node stopped reporting, see \ref update_not_reporting(). Set by \ref Errorgraph::prepare_graph().
 
         std::vector<error_t> errors; ///< List of errors reported by this element (nodes only).
         rclcpp::Time stamp;          ///< Last time this element was updated from a message.
@@ -227,11 +254,9 @@ namespace mrs_lib
         bool on_stack = false;            ///< Set while this element is an ancestor on the current \ref Errorgraph::DFS() path.
         bool loop_root = false;           ///< Set by \ref Errorgraph::DFS() when this element is a member of a genuine dependency loop.
 
-        rclcpp::Clock::SharedPtr clock_;
-
         /// \brief Construct a node element.
         element_t(size_t element_id, const node_id_t& source_node, rclcpp::Clock::SharedPtr clock)
-            : element_id(element_id), type(type_t::node), source_node(source_node), stamp(static_cast<int64_t>(0), clock->get_clock_type()), clock_(clock){};
+            : element_id(element_id), type(type_t::node), source_node(source_node), stamp(static_cast<int64_t>(0), clock->get_clock_type()){};
 
         /// \brief Construct a topic element.
         element_t(size_t element_id, const std::string& topic_name, const node_id_t& expected_publisher, rclcpp::Clock::SharedPtr clock)
@@ -239,8 +264,7 @@ namespace mrs_lib
               type(type_t::topic),
               topic_name(topic_name),
               expected_publisher(expected_publisher),
-              stamp(static_cast<int64_t>(0), clock->get_clock_type()),
-              clock_(clock){};
+              stamp(static_cast<int64_t>(0), clock->get_clock_type()){};
 
         /// \brief Returns pointers to node IDs this element is waiting for.
         inline std::vector<const node_id_t*> waited_for_nodes() const
@@ -286,10 +310,16 @@ namespace mrs_lib
           return !is_not_reporting() && errors.empty();
         }
 
-        /// \brief Returns true if this node element has stopped reporting (stale).
+        /// \brief Returns true if this node element has stopped reporting (stale) at the last \ref update_not_reporting().
         inline bool is_not_reporting() const
         {
-          return type != type_t::topic && clock_->now() - stamp > not_reporting_delay;
+          return not_reporting;
+        }
+
+        /// \brief Evaluates whether this node element has stopped reporting (stale) at the given time.
+        inline void update_not_reporting(const rclcpp::Time& now)
+        {
+          not_reporting = type != type_t::topic && now - stamp > not_reporting_delay;
         }
 
         /// \brief Convert to a ROS message.
@@ -317,6 +347,7 @@ namespace mrs_lib
       std::vector<std::unique_ptr<element_t>> elements_;
       bool graph_up_to_date_ = false;
       rclcpp::Clock::SharedPtr clock_;
+      rclcpp::Time now_; ///< The time \ref prepare_graph() evaluated the elements at, so one query uses one time.
 
       std::vector<element_t*> find_elements_waited_for(const element_t& by_element);
 
@@ -408,6 +439,14 @@ namespace mrs_lib
        * \return  Copies of the elements whose problems are not explained by what they wait for.
        */
       std::vector<element_info_t> find_error_roots();
+
+      /**
+       * \brief Takes a snapshot of the whole graph: all elements with the IDs of the elements they are waiting for, which of
+       * them are error roots and the roots themselves (as \ref find_error_roots() returns them).
+       *
+       * \return  The snapshot.
+       */
+      graph_t get_graph();
 
       /**
        * \brief Find all root elements (elements that are not exclusively waiting for something else).
