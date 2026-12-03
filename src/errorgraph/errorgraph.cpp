@@ -246,27 +246,22 @@ namespace mrs_lib
     {
       std::vector<element_t*> waited_for_elements;
 
-      // a topic is waiting for its expected publisher only if that publisher is not healthy, see element_t::unhealthy_publisher
-      if (by_element.unhealthy_publisher != nullptr)
-        waited_for_elements.push_back(by_element.unhealthy_publisher);
+      // each element once, even if a message lists the same wait twice; an element that was not found is skipped
+      const auto add = [&waited_for_elements](element_t* const el) {
+        if (el != nullptr && std::find(waited_for_elements.begin(), waited_for_elements.end(), el) == waited_for_elements.end())
+          waited_for_elements.push_back(el);
+      };
 
-      const auto waited_for_node_ids = by_element.waited_for_nodes();
-      for (const auto& node_id_ptr : waited_for_node_ids)
-      {
-        element_t* const previous_el = find_element_mutable(*node_id_ptr);
-        // if the element was found, add it to the list
-        if (previous_el != nullptr)
-          waited_for_elements.push_back(previous_el);
-      }
+      // a topic is waiting for its expected publisher only if that publisher is not healthy, see element_t::unhealthy_publisher
+      add(by_element.unhealthy_publisher);
+
+      for (const auto& node_id_ptr : by_element.waited_for_nodes())
+        add(find_element_mutable(*node_id_ptr));
 
       for (const auto& error : by_element.errors)
       {
-        if (!error.is_waiting_for_topic())
-          continue;
-        element_t* const previous_el = find_topic_element_mutable(error.waited_for_topic.value(), error.expected_publisher.value_or(node_id_t{}));
-        // if the element was found, add it to the list
-        if (previous_el != nullptr)
-          waited_for_elements.push_back(previous_el);
+        if (error.is_waiting_for_topic())
+          add(find_topic_element_mutable(error.waited_for_topic.value(), error.expected_publisher.value_or(node_id_t{})));
       }
 
       return waited_for_elements;

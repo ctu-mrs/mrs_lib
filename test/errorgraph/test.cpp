@@ -1244,6 +1244,28 @@ TEST_F(ErrorgraphTest, get_graph_elements_and_edges)
       EXPECT_TRUE(std::any_of(graph.elements.begin(), graph.elements.end(), [id](const auto& other) { return other.id == id; }));
 }
 
+TEST_F(ErrorgraphTest, get_graph_repeated_wait_is_one_edge)
+{
+  // a message may list the same wait twice (ErrorPublisher never sends that, but the graph does not rely on it)
+  using error_msg_t = errorgraph_error_msg_t;
+  graph_->add_element_from_msg(create_element_msg("waiting_node", "component",
+                                                  {{error_msg_t::TYPE_WAITING_FOR_NODE, "other.main"},
+                                                   {error_msg_t::TYPE_WAITING_FOR_NODE, "other.main"},
+                                                   {error_msg_t::TYPE_WAITING_FOR_TOPIC, "/t"},
+                                                   {error_msg_t::TYPE_WAITING_FOR_TOPIC, "/t"}}));
+  graph_->add_element_from_msg(create_element_msg("other", "main", {{error_msg_t::TYPE_GENERAL, "broken"}}));
+
+  const auto graph = graph_->get_graph();
+
+  const auto* waiting = find_node(graph, "waiting_node");
+  const auto* other = find_node(graph, "other");
+  const auto* topic = find_topic(graph, "/t");
+  ASSERT_NE(waiting, nullptr);
+  ASSERT_NE(other, nullptr);
+  ASSERT_NE(topic, nullptr);
+  EXPECT_EQ(waiting->waiting_for, (std::vector<size_t>{other->id, topic->id}));
+}
+
 TEST_F(ErrorgraphTest, get_graph_error_roots_match_find_error_roots)
 {
   const auto check = [this]() {
