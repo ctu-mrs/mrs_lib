@@ -103,9 +103,9 @@ namespace mrs_lib
 
       /*!
        * \brief Add a special error type `waiting_for_topic`.
-       * You should prioritize using the addWaitingForNodeError() method if you know the node that should publish
-       * this topic to provide better information to the Errorgraph. Use this method if the node publishing
-       * the topic is unknown or can change.
+       * If you know the node that should publish this topic, use the overload with the `expected_publisher` parameter
+       * instead, to provide better information to the Errorgraph. Use this method if the node publishing the topic is
+       * unknown or can change.
        *
        * \param topic_name       Full name of the topic that is being waited for.
        */
