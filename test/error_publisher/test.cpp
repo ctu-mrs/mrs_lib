@@ -5,6 +5,7 @@
 
 #include <mrs_lib/errorgraph/error_publisher.h>
 #include <mrs_msgs/msg/errorgraph_element.hpp>
+#include <mrs_msgs/msg/errorgraph_element_array.hpp>
 #include <mrs_msgs/msg/errorgraph_error.hpp>
 
 #include <chrono>
@@ -26,10 +27,14 @@ protected:
     clock_ = node_->get_clock();
 
     // Subscribe to the errors topic published by ErrorPublisher
-    sub_ = node_->create_subscription<mrs_msgs::msg::ErrorgraphElement>("~/errors", 10, [this](const mrs_msgs::msg::ErrorgraphElement::SharedPtr msg) {
-      std::scoped_lock lck(mtx_);
-      received_msgs_.push_back(*msg);
-    });
+    // received_arrays_: the arrays, received_msgs_: all their elements in order
+    sub_ =
+        node_->create_subscription<mrs_msgs::msg::ErrorgraphElementArray>("~/errors", 10, [this](const mrs_msgs::msg::ErrorgraphElementArray::SharedPtr msg) {
+          std::scoped_lock lck(mtx_);
+          received_arrays_.push_back(*msg);
+          for (const auto& element : msg->elements)
+            received_msgs_.push_back(element);
+        });
   }
 
   void TearDown() override
@@ -64,6 +69,30 @@ protected:
     return false;
   }
 
+  /// \brief Spin the node until at least `count` arrays are received or timeout.
+  bool waitForArrays(size_t count, double timeout_s = 3.0)
+  {
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < std::chrono::duration<double>(timeout_s))
+    {
+      executor_->spin_some();
+      {
+        std::scoped_lock lck(mtx_);
+        if (received_arrays_.size() >= count)
+          return true;
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+    return false;
+  }
+
+  /// \brief Get a copy of received arrays.
+  std::vector<mrs_msgs::msg::ErrorgraphElementArray> getReceivedArrays()
+  {
+    std::scoped_lock lck(mtx_);
+    return received_arrays_;
+  }
+
   /// \brief Get a copy of received messages.
   std::vector<mrs_msgs::msg::ErrorgraphElement> getReceivedMessages()
   {
@@ -76,16 +105,36 @@ protected:
   {
     std::scoped_lock lck(mtx_);
     received_msgs_.clear();
+    received_arrays_.clear();
   }
 
   rclcpp::Node::SharedPtr node_;
   std::unique_ptr<rclcpp::Executor> executor_;
   rclcpp::Clock::SharedPtr clock_;
   std::unique_ptr<ErrorPublisher> publisher_;
-  rclcpp::Subscription<mrs_msgs::msg::ErrorgraphElement>::SharedPtr sub_;
+  rclcpp::Subscription<mrs_msgs::msg::ErrorgraphElementArray>::SharedPtr sub_;
   std::mutex mtx_;
   std::vector<mrs_msgs::msg::ErrorgraphElement> received_msgs_;
+  std::vector<mrs_msgs::msg::ErrorgraphElementArray> received_arrays_;
 };
+
+/* TEST: publishes one array with one element per tick //{ */
+
+TEST_F(ErrorPublisherTest, publishes_one_array_with_one_element_per_tick)
+{
+  createPublisher();
+
+  ASSERT_TRUE(waitForArrays(2));
+
+  for (const auto& array : getReceivedArrays())
+  {
+    ASSERT_EQ(array.elements.size(), 1u);
+    EXPECT_EQ(array.elements[0].source_node.node, "test_node");
+    EXPECT_EQ(array.elements[0].source_node.component, "test_component");
+  }
+}
+
+//}
 
 /* TEST: publishes messages with correct source node //{ */
 

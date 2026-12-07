@@ -20,7 +20,7 @@ namespace mrs_lib
                                    const std::string& component_name, const rclcpp::Rate& publish_period)
         : node_(node), clock_(clock), node_name_(node_name), component_name_(component_name)
     {
-      publisher_ = node_->create_publisher<mrs_msgs::msg::ErrorgraphElement>("~/errors", 10);
+      publisher_ = node_->create_publisher<mrs_msgs::msg::ErrorgraphElementArray>("~/errors", 10);
 
       cbkgrp_timers_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
 
@@ -145,12 +145,14 @@ namespace mrs_lib
     void ErrorPublisher::publishErrors()
     {
       std::scoped_lock lck(errors_mtx_);
-      mrs_msgs::msg::ErrorgraphElement msg;
-      msg.stamp = clock_->now();
-      msg.source_node.node = node_name_;
-      msg.source_node.component = component_name_;
+      mrs_msgs::msg::ErrorgraphElement element;
+      element.stamp = clock_->now();
+      element.source_node.node = node_name_;
+      element.source_node.component = component_name_;
       for (const auto& error_wrapper : errors_)
-        msg.errors.emplace_back(error_wrapper.msg);
+        element.errors.emplace_back(error_wrapper.msg);
+      mrs_msgs::msg::ErrorgraphElementArray msg;
+      msg.elements.push_back(std::move(element));
       publisher_->publish(msg);
       errors_.clear();
     }

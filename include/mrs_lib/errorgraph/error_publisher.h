@@ -5,7 +5,7 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include <mrs_lib/errorgraph/node_id.h>
-#include <mrs_msgs/msg/errorgraph_element.hpp>
+#include <mrs_msgs/msg/errorgraph_element_array.hpp>
 #include <mrs_lib/timer_handler.h>
 
 namespace mrs_lib
@@ -122,7 +122,7 @@ namespace mrs_lib
 
       rclcpp::CallbackGroup::SharedPtr cbkgrp_timers_;
 
-      rclcpp::Publisher<mrs_msgs::msg::ErrorgraphElement>::SharedPtr publisher_;
+      rclcpp::Publisher<mrs_msgs::msg::ErrorgraphElementArray>::SharedPtr publisher_;
 
       std::unique_ptr<mrs_lib::MRSTimer> timer_publisher_;
 
