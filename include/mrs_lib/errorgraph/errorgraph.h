@@ -33,7 +33,8 @@ namespace mrs_lib
      *
      * Typical usage:
      * 1. Subscribe to error messages from all nodes in the system.
-     * 2. Feed each received message to \ref add_element_from_msg().
+     * 2. Feed each element of each received `mrs_msgs::msg::ErrorgraphElementArray` (what ErrorPublisher publishes) to
+     *    \ref add_element_from_msg().
      * 3. Query the graph using \ref find_error_roots(), \ref find_dependency_roots(), etc., or take a snapshot of the whole
      *    graph using \ref get_graph() (e.g. to publish it as a message).
      * 4. Optionally export the graph in DOT format using \ref write_dot() for visualization.
