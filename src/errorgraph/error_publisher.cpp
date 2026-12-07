@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <iterator>
 #include <memory>
+#include <mutex>
 #include <random>
 
 #if USE_ROS_TIMER == 1
@@ -16,64 +18,143 @@ namespace mrs_lib
   namespace errorgraph
   {
 
+    /* shared_t //{ */
+
+    struct ErrorPublisher::shared_t
+    {
+      shared_t(const rclcpp::Node::SharedPtr& node, const rclcpp::Clock::SharedPtr& clock, const std::string& node_name, const rclcpp::Rate& publish_period)
+          : node(node), clock(clock), node_name(node_name)
+      {
+        publisher = node->create_publisher<mrs_msgs::msg::ErrorgraphElementArray>("~/errors", 10);
+
+        cbkgrp_timers = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+
+        mrs_lib::TimerHandlerOptions timer_opts_start;
+
+        timer_opts_start.node = node;
+        timer_opts_start.autostart = false;
+        timer_opts_start.callback_group = cbkgrp_timers;
+
+        {
+          // start at a random phase of the period, so that the publishers started together (e.g. all nodes of a container at sim time 0)
+          // do not publish at the same instant, rmw_zenoh drops messages published concurrently from one process on one topic
+          // (https://github.com/ros2/rmw_zenoh/issues/1120); the first period is in [period, 2*period), so the first publication is not
+          // earlier than without the random phase
+          const std::chrono::nanoseconds period = publish_period.period();
+
+          std::mt19937 generator(std::random_device{}());
+          std::uniform_int_distribution<std::chrono::nanoseconds::rep> distribution(0, std::max<std::chrono::nanoseconds::rep>(period.count() - 1, 0));
+          const std::chrono::nanoseconds first_period = period + std::chrono::nanoseconds(distribution(generator));
+
+          // shared by all copies of the callback (ROSTimer keeps more than one)
+          auto first_tick = std::make_shared<std::atomic<bool>>(true);
+
+          auto callback_fcn = [this, period, first_tick]() {
+            // after the random first period, continue with the regular one
+            if (first_tick->exchange(false))
+            {
+              timer->setPeriod(rclcpp::Duration(period));
+            }
+            publish();
+          };
+
+          timer = std::make_unique<TimerType>(timer_opts_start, rclcpp::Rate(first_period), callback_fcn);
+
+          // started by the ErrorPublisher constructor, once its component is registered
+        }
+      }
+
+      void publish()
+      {
+        std::scoped_lock lck(errors_mtx);
+        const auto now = clock->now();
+        mrs_msgs::msg::ErrorgraphElementArray msg;
+        for (const auto& component : components)
+        {
+          // components with the same name are published as one element
+          auto element = std::find_if(msg.elements.begin(), msg.elements.end(),
+                                      [&component](const mrs_msgs::msg::ErrorgraphElement& el) { return el.source_node.component == component->name; });
+          if (element == msg.elements.end())
+          {
+            mrs_msgs::msg::ErrorgraphElement new_element;
+            new_element.stamp = now;
+            new_element.source_node.node = node_name;
+            new_element.source_node.component = component->name;
+            msg.elements.push_back(std::move(new_element));
+            element = std::prev(msg.elements.end());
+          }
+          for (const auto& error_wrapper : component->errors)
+            element->errors.emplace_back(error_wrapper.msg);
+          component->errors.clear();
+        }
+        publisher->publish(msg);
+      }
+
+      rclcpp::Node::SharedPtr node;
+      rclcpp::Clock::SharedPtr clock;
+      std::string node_name;
+
+      std::mutex errors_mtx;
+      // in the order of creation, which is the order of the elements in the published message
+      std::vector<std::shared_ptr<component_t>> components;
+
+      rclcpp::CallbackGroup::SharedPtr cbkgrp_timers;
+      rclcpp::Publisher<mrs_msgs::msg::ErrorgraphElementArray>::SharedPtr publisher;
+      // the last member, so destroyed first; not reset() explicitly: that nulls it while a running first tick calls timer->setPeriod()
+      std::unique_ptr<mrs_lib::MRSTimer> timer;
+    };
+
+    //}
+
+    /* ErrorPublisher() (constructors, destructor) //{ */
+
     ErrorPublisher::ErrorPublisher(const rclcpp::Node::SharedPtr node, const rclcpp::Clock::SharedPtr clock, const std::string& node_name,
                                    const std::string& component_name, const rclcpp::Rate& publish_period)
-        : node_(node), clock_(clock), node_name_(node_name), component_name_(component_name)
+        : ErrorPublisher(std::make_shared<shared_t>(node, clock, node_name, publish_period), component_name)
     {
-      publisher_ = node_->create_publisher<mrs_msgs::msg::ErrorgraphElementArray>("~/errors", 10);
+      shared_->timer->start();
+    }
 
-      cbkgrp_timers_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    ErrorPublisher::ErrorPublisher(const std::shared_ptr<shared_t>& shared, const std::string& component_name)
+        : shared_(shared), component_(std::make_shared<component_t>(component_t{component_name, {}}))
+    {
+      std::scoped_lock lck(shared_->errors_mtx);
+      shared_->components.push_back(component_);
+    }
 
-      mrs_lib::TimerHandlerOptions timer_opts_start;
+    ErrorPublisher::~ErrorPublisher()
+    {
+      std::scoped_lock lck(shared_->errors_mtx);
+      auto& components = shared_->components;
+      components.erase(std::remove(components.begin(), components.end(), component_), components.end());
+    }
 
-      timer_opts_start.node = node_;
-      timer_opts_start.autostart = false;
-      timer_opts_start.callback_group = cbkgrp_timers_;
+    //}
 
-      {
-        // start at a random phase of the period, so that the publishers started together (e.g. all nodes of a container at sim time 0)
-        // do not publish at the same instant, rmw_zenoh drops messages published concurrently from one process on one topic
-        // (https://github.com/ros2/rmw_zenoh/issues/1120); the first period is in [period, 2*period), so the first publication is not
-        // earlier than without the random phase
-        const std::chrono::nanoseconds period = publish_period.period();
+    /* createComponent() //{ */
 
-        std::mt19937 generator(std::random_device{}());
-        std::uniform_int_distribution<std::chrono::nanoseconds::rep> distribution(0, std::max<std::chrono::nanoseconds::rep>(period.count() - 1, 0));
-        const std::chrono::nanoseconds first_period = period + std::chrono::nanoseconds(distribution(generator));
+    std::unique_ptr<ErrorPublisher> ErrorPublisher::createComponent(const std::string& component_name)
+    {
+      // the constructor is private, so std::make_unique cannot be used
+      return std::unique_ptr<ErrorPublisher>(new ErrorPublisher(shared_, component_name));
+    }
 
-        // shared by all copies of the callback (ROSTimer keeps more than one)
-        auto first_tick = std::make_shared<std::atomic<bool>>(true);
-
-        auto callback_fcn = [this, period, first_tick]() {
-          // after the random first period, continue with the regular one
-          if (first_tick->exchange(false))
-          {
-            timer_publisher_->setPeriod(rclcpp::Duration(period));
-          }
-          publishErrors();
-        };
-
-        timer_publisher_ = std::make_unique<TimerType>(timer_opts_start, rclcpp::Rate(first_period), callback_fcn);
-
-        // start the timer only after timer_publisher_ is set, the callback uses it
-        timer_publisher_->start();
-      }
-    };
+    //}
 
     void ErrorPublisher::flushAndShutdown()
     {
-      publishErrors();
-      timer_publisher_ = {};
-      clock_->sleep_for(std::chrono::duration<double>(1.0));
+      shared_->publish();
+      shared_->timer = {};
+      shared_->clock->sleep_for(std::chrono::duration<double>(1.0));
       rclcpp::shutdown();
       exit(1);
     }
 
     void ErrorPublisher::addGeneralError(const error_id_t id, const std::string& description)
     {
-      const auto now = clock_->now();
-      std::scoped_lock lck(errors_mtx_);
-      for (auto& error_wrapper : errors_)
+      const auto now = shared_->clock->now();
+      std::scoped_lock lck(shared_->errors_mtx);
+      for (auto& error_wrapper : component_->errors)
       {
         if (error_wrapper.id.has_value() && error_wrapper.id.value() == id)
         {
@@ -86,25 +167,25 @@ namespace mrs_lib
       msg.type = mrs_msgs::msg::ErrorgraphError::TYPE_GENERAL;
       msg.description = description;
       msg.stamp = now;
-      errors_.push_back({id, std::move(msg)});
+      component_->errors.push_back({id, std::move(msg)});
     }
 
     void ErrorPublisher::addOneshotError(const std::string& description)
     {
-      const auto now = clock_->now();
-      std::scoped_lock lck(errors_mtx_);
+      const auto now = shared_->clock->now();
+      std::scoped_lock lck(shared_->errors_mtx);
       mrs_msgs::msg::ErrorgraphError msg;
       msg.type = mrs_msgs::msg::ErrorgraphError::TYPE_GENERAL;
       msg.description = description;
       msg.stamp = now;
-      errors_.push_back({std::nullopt, std::move(msg)});
+      component_->errors.push_back({std::nullopt, std::move(msg)});
     }
 
     void ErrorPublisher::addWaitingForTopicError(const std::string& topic_name, const node_id_t& expected_publisher)
     {
-      const auto now = clock_->now();
-      std::scoped_lock lck(errors_mtx_);
-      for (auto& error_wrapper : errors_)
+      const auto now = shared_->clock->now();
+      std::scoped_lock lck(shared_->errors_mtx);
+      for (auto& error_wrapper : component_->errors)
       {
         if (error_wrapper.msg.type == mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC && error_wrapper.msg.waited_for_topic == topic_name)
         {
@@ -118,14 +199,14 @@ namespace mrs_lib
       msg.waited_for_topic = topic_name;
       msg.expected_publisher.node = expected_publisher.node;
       msg.expected_publisher.component = expected_publisher.component;
-      errors_.push_back({std::nullopt, std::move(msg)});
+      component_->errors.push_back({std::nullopt, std::move(msg)});
     }
 
     void ErrorPublisher::addWaitingForNodeError(const node_id_t& node_id)
     {
-      const auto now = clock_->now();
-      std::scoped_lock lck(errors_mtx_);
-      for (auto& error_wrapper : errors_)
+      const auto now = shared_->clock->now();
+      std::scoped_lock lck(shared_->errors_mtx);
+      for (auto& error_wrapper : component_->errors)
       {
         if (error_wrapper.msg.type == mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_NODE && error_wrapper.msg.waited_for_node.node == node_id.node
             && error_wrapper.msg.waited_for_node.component == node_id.component)
@@ -139,22 +220,8 @@ namespace mrs_lib
       msg.stamp = now;
       msg.waited_for_node.node = node_id.node;
       msg.waited_for_node.component = node_id.component;
-      errors_.push_back({std::nullopt, std::move(msg)});
+      component_->errors.push_back({std::nullopt, std::move(msg)});
     }
 
-    void ErrorPublisher::publishErrors()
-    {
-      std::scoped_lock lck(errors_mtx_);
-      mrs_msgs::msg::ErrorgraphElement element;
-      element.stamp = clock_->now();
-      element.source_node.node = node_name_;
-      element.source_node.component = component_name_;
-      for (const auto& error_wrapper : errors_)
-        element.errors.emplace_back(error_wrapper.msg);
-      mrs_msgs::msg::ErrorgraphElementArray msg;
-      msg.elements.push_back(std::move(element));
-      publisher_->publish(msg);
-      errors_.clear();
-    }
   } // namespace errorgraph
 } // namespace mrs_lib
