@@ -364,7 +364,7 @@ TEST_F(ErrorgraphTest, find_error_roots_waiting_for_topic)
   EXPECT_EQ(topic.topic_name, "/some/topic");
   EXPECT_EQ(topic.source_node.node, "waiting_node");
   EXPECT_EQ(topic.source_node.component, "component");
-  EXPECT_EQ(topic.expected_publisher, node_id_t{});
+  EXPECT_FALSE(topic.expected_publisher.has_value());
 }
 
 //}
@@ -473,8 +473,8 @@ TEST_F(ErrorgraphTest, find_error_roots_waiting_for_topic_chain_reports_last_top
   EXPECT_EQ(topic.topic_name, "/second/topic");
   EXPECT_EQ(topic.source_node.node, "middle_node");
   EXPECT_EQ(topic.source_node.component, "middle_comp");
-  EXPECT_EQ(topic.expected_publisher.node, "source_node");
-  EXPECT_EQ(topic.expected_publisher.component, "source_comp");
+  EXPECT_EQ(topic.expected_publisher.value_or(node_id_t{}).node, "source_node");
+  EXPECT_EQ(topic.expected_publisher.value_or(node_id_t{}).component, "source_comp");
 }
 
 //}
@@ -568,12 +568,12 @@ TEST_F(ErrorgraphTest, topic_expected_publisher_change_replaces_topic_element)
   // one root, from the new publisher
   ASSERT_EQ(roots.size(), 1);
   ASSERT_TRUE(std::holds_alternative<Errorgraph::topic_info_t>(roots[0]));
-  EXPECT_EQ(std::get<Errorgraph::topic_info_t>(roots[0]).expected_publisher.node, "new_publisher");
+  EXPECT_EQ(std::get<Errorgraph::topic_info_t>(roots[0]).expected_publisher.value_or(node_id_t{}).node, "new_publisher");
 
   // and the only topic element left is the new one
   auto topic_elem = graph_->find_element("/some/topic");
   ASSERT_TRUE(topic_elem.has_value());
-  EXPECT_EQ(std::get<Errorgraph::topic_info_t>(topic_elem.value()).expected_publisher.node, "new_publisher");
+  EXPECT_EQ(std::get<Errorgraph::topic_info_t>(topic_elem.value()).expected_publisher.value_or(node_id_t{}).node, "new_publisher");
   const auto leaves = graph_->find_leaves();
   for (const auto& leaf : leaves)
     EXPECT_FALSE(std::holds_alternative<Errorgraph::topic_info_t>(leaf));
@@ -943,8 +943,8 @@ TEST_F(ErrorgraphTest, find_dependency_roots_attributes_topic_wait_to_waiting_no
   EXPECT_EQ(topic.topic_name, "/some/topic");
   EXPECT_EQ(topic.source_node.node, "node1");
   EXPECT_EQ(topic.source_node.component, "comp1");
-  EXPECT_EQ(topic.expected_publisher.node, "publisher_node");
-  EXPECT_EQ(topic.expected_publisher.component, "publisher_comp");
+  EXPECT_EQ(topic.expected_publisher.value_or(node_id_t{}).node, "publisher_node");
+  EXPECT_EQ(topic.expected_publisher.value_or(node_id_t{}).component, "publisher_comp");
 }
 
 //}
@@ -1066,8 +1066,8 @@ TEST_F(ErrorgraphTest, find_roots_attributes_topic_wait_to_waiting_node)
   ASSERT_EQ(topic_roots.size(), 1);
   EXPECT_EQ(topic_roots[0].source_node.node, "waiting_node");
   EXPECT_EQ(topic_roots[0].source_node.component, "component");
-  EXPECT_EQ(topic_roots[0].expected_publisher.node, "publisher_node");
-  EXPECT_EQ(topic_roots[0].expected_publisher.component, "publisher_comp");
+  EXPECT_EQ(topic_roots[0].expected_publisher.value_or(node_id_t{}).node, "publisher_node");
+  EXPECT_EQ(topic_roots[0].expected_publisher.value_or(node_id_t{}).component, "publisher_comp");
 }
 
 //}
@@ -1122,7 +1122,7 @@ TEST_F(ErrorgraphTest, waiting_for_topic_creates_topic_element)
   EXPECT_EQ(topic.topic_name, "/test/topic");
   // not attributed to anyone outside of the roots, and no expected publisher was given
   EXPECT_EQ(topic.source_node, node_id_t{});
-  EXPECT_EQ(topic.expected_publisher, node_id_t{});
+  EXPECT_FALSE(topic.expected_publisher.has_value());
 }
 
 //}

@@ -103,17 +103,22 @@ namespace mrs_lib
         }
 
         /// \brief Construct from a ROS message.
-        error_t(const errorgraph_error_msg_t& msg) : type(msg.type)
+        error_t(const errorgraph_error_msg_t& msg)
+          : type(msg.type)
         {
-          if (msg.type == errorgraph_error_msg_t::TYPE_GENERAL)
-            description = msg.description;
-          else if (msg.type == errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE)
-            waited_for_node = node_id_t::from_msg(msg.waited_for_node);
-          else if (msg.type == errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC)
+          switch (msg.type)
           {
+          case errorgraph_error_msg_t::TYPE_GENERAL:
+            description = msg.description;
+            break;
+          case errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE:
+            waited_for_node = node_id_t::from_msg(msg.waited_for_node);
+            break;
+          case errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC:
             waited_for_topic = msg.waited_for_topic;
             if (!msg.expected_publisher.node.empty() || !msg.expected_publisher.component.empty())
               expected_publisher = node_id_t::from_msg(msg.expected_publisher);
+            break;
           }
           stamp = msg.stamp;
         }
@@ -171,7 +176,7 @@ namespace mrs_lib
         std::string topic_name;       ///< Topic name.
         node_id_t source_node;        ///< The node waiting for the topic, in the roots (one entry per waiting node);
                                       ///< empty from find_element().
-        node_id_t expected_publisher; ///< The node expected to publish the topic, empty if unknown.
+        std::optional<node_id_t> expected_publisher; ///< The node expected to publish the topic, empty if unknown.
         rclcpp::Time stamp;           ///< The waiting node's last report time in the roots; zero otherwise.
         bool not_reporting;           ///< Whether the waiting node has stopped reporting, in the roots; false otherwise.
 
@@ -210,11 +215,21 @@ namespace mrs_lib
 
         std::string topic_name;       ///< Topic name (only meaningful if type == topic).
         node_id_t source_node;        ///< Source node ID (only meaningful if type == node).
-        node_id_t expected_publisher; ///< Expected publisher of the topic, empty if unknown (only meaningful if type == topic).
-        /// The expected publisher's element if it exists and is not healthy (only meaningful if type == topic): the topic is
-        /// then only waiting for it, so the roots are searched further in the publisher. Set by \ref Errorgraph::prepare_graph().
+        std::optional<node_id_t> expected_publisher; ///< Expected publisher of the topic, empty if unknown (only meaningful if type == topic).
+        /**
+         * \brief The expected publisher's element if it exists and is not healthy.
+         *
+         * Only meaningful if type == topic. The topic is then only waiting for it, so the roots are searched further in the publisher.
+         * Set by \ref Errorgraph::prepare_graph().
+         */
         element_t* unhealthy_publisher = nullptr;
-        bool waited_for = false; ///< Whether a node is waiting for this topic (only meaningful if type == topic). Set by \ref Errorgraph::prepare_graph().
+        /**
+         * \brief Whether a node is waiting for this topic.
+         *
+         * Only meaningful if type == topic.
+         * Set by \ref Errorgraph::prepare_graph().
+         */
+        bool waited_for = false;
 
         std::vector<error_t> errors; ///< List of errors reported by this element (nodes only).
         rclcpp::Time stamp;          ///< Last time this element was updated from a message.
@@ -234,7 +249,7 @@ namespace mrs_lib
             : element_id(element_id), type(type_t::node), source_node(source_node), stamp(static_cast<int64_t>(0), clock->get_clock_type()), clock_(clock){};
 
         /// \brief Construct a topic element.
-        element_t(size_t element_id, const std::string& topic_name, const node_id_t& expected_publisher, rclcpp::Clock::SharedPtr clock)
+        element_t(size_t element_id, const std::string& topic_name, const std::optional<node_id_t> expected_publisher, rclcpp::Clock::SharedPtr clock)
             : element_id(element_id),
               type(type_t::topic),
               topic_name(topic_name),
@@ -292,6 +307,69 @@ namespace mrs_lib
           return type != type_t::topic && clock_->now() - stamp > not_reporting_delay;
         }
 
+        /**
+         * \brief Checks if a node has a problem that nothing in \p waited_for explains.
+         *
+         * \param node  The node to check.
+         * \param waited_for  The list of elements that could explain the problem. Should be obtained with find_elements_waited_for(), passed as an extra parameter for efficiency where this method is used.
+         *
+         * \return false for a healthy node.
+         */
+        bool has_unexplained_problem(const std::vector<element_t*>& waited_for) const
+        {
+          // a healthy node has no problem
+          if (is_no_error())
+            return false;
+
+          // a problem of its own (not only waits)
+          if (!is_only_waiting_for())
+            return true;
+
+          // only waits: unexplained if nothing it waits for explains the wait (a topic or a node with a problem would)
+          const auto explains_wait = [](const element_t* child) { return child->type == element_t::type_t::topic || !child->is_no_error(); };
+          return std::none_of(waited_for.begin(), waited_for.end(), explains_wait);
+        }
+
+        /**
+         * \brief Returns true if this element is a root error.
+         *
+         * A genuine error of its own is a root even while the element also waits for something else.
+         * For a topic, this means that it is a root iff it does not wait for its expected publisher.
+         * For a node, it is a root iff it has a problem that nothing it waits for explains.
+         *
+         * The elements waited for by this element can optionally be specified, which is used in DFS while the graph
+         * is only being built and the `children` member is thus potentially not yet filled out.
+         *
+         * \note loop_root is filled out in build_graph(), so loop-based root errors are only detected after the graph was built.
+         *
+         * \param waited_for_ptr The elements waited for by this element if `children` is not filled out yet.
+         * \return true iff it is a root error and the graph was built.
+         */
+        bool is_error_root(const std::vector<element_t*>* waited_for_ptr = nullptr) const
+        {
+          // a topic is a root when someone waits for it and its expected publisher is not unhealthy (see element_t::unhealthy_publisher),
+          // or when it is in a loop
+          if (type == element_t::type_t::topic)
+            return !parents.empty() && (!is_only_waiting_for() || loop_root);
+
+          const auto& waited_for = waited_for_ptr == nullptr ? children : *waited_for_ptr;
+
+          // a node in a loop of waits, or with a problem that nothing it waits for explains (so a healthy node is never a root)
+          return loop_root || has_unexplained_problem(waited_for);
+        }
+
+        /// \brief Resets all member variables used when preparing and building the graph.
+        void reset_graph_helpers()
+        {
+          children.clear();
+          parents.clear();
+          visited = false;
+          on_stack = false;
+          loop_root = false;
+          waited_for = false;
+          unhealthy_publisher = nullptr;
+        }
+
         /// \brief Convert to a ROS message.
         errorgraph_element_msg_t to_msg() const
         {
@@ -318,48 +396,49 @@ namespace mrs_lib
       bool graph_up_to_date_ = false;
       rclcpp::Clock::SharedPtr clock_;
 
+      // returns elements that `by_element` is waiting for
       std::vector<element_t*> find_elements_waited_for(const element_t& by_element);
 
-      /// \brief Whether a node has a problem (an error, a wait, or it is not reporting) that nothing in \p waited_for explains (a
-      /// topic or a node with a problem would); false for a healthy node.
-      static bool has_unexplained_problem(const element_t& node, const std::vector<element_t*>& waited_for);
-
-      /// \brief Whether \ref find_error_roots() reports this element (the graph must be built).
-      static bool is_error_root(const element_t& element);
-
-      element_t* find_element_mutable(const std::string& topic_name);
-
-      element_t* find_element_mutable(const node_id_t& node_id);
+      element_t* find_node_element_mutable(const node_id_t& node_id);
 
       /// \brief Find the topic element of the given topic and expected publisher (a topic has one element per expected
       /// publisher, so that each node waiting for it is linked to the publisher it expects).
-      element_t* find_topic_element_mutable(const std::string& topic_name, const node_id_t& expected_publisher);
+
+      /**
+       * \brief Returns the element corresponding to a topic and optionally matching the expected publisher of that topic.
+       *
+       * \param topic_name Name of the topic to which the error element should correspond.
+       * \param expected_publisher If specified, the element must also match the expected publisher. Ignored otherwise.
+       *
+       * \return a raw (non-owning) pointer to the element if found, nullptr otherwise.
+       */
+      element_t* find_topic_element_mutable(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher = std::nullopt);
 
       void prepare_graph();
 
       void build_graph();
 
-      /// \brief Depth-first walk of the "waiting for" edges starting at \p from, wiring up
-      /// \ref element_t::parents / \ref element_t::children as it goes (this is also how
-      /// \ref build_graph() links the whole graph, one component at a time).
-      ///
-      /// The returned vector is this walk's own notion of "roots", used directly by
-      /// \ref find_dependency_roots() (and, via \ref element_t::loop_root, by \ref find_roots()
-      /// and \ref find_error_roots() too): it contains every visited topic that does not wait for
-      /// its expected publisher and every visited node with a problem that nothing it waits for
-      /// explains (see \ref has_unexplained_problem()), plus, for each
-      /// genuine dependency loop, every element that is a member of that loop (marked via \ref
-      /// element_t::loop_root) -- so that a pure wait-cycle with no error anywhere in it still
-      /// surfaces in the output instead of silently disappearing.
-      ///
-      /// \note A loop is only reported for a true back-edge, i.e. reaching an element that is
-      /// still an ancestor on the current DFS path (\ref element_t::on_stack). Reaching an
-      /// element that was already fully processed via some other, unrelated path -- e.g. a
-      /// diamond-shaped (reconverging, acyclic) dependency graph -- is not a loop and is not
-      /// reported as one.
+      /**
+       * \brief A depth-first search of the graph used by build_graph() to fill out the whole graph.
+       *
+       * The primary purpose of this method is to fill out the \ref element_t::parents and \ref element_t::children members to build one part of the graph.
+       *
+       * The returned vector is the root errors found by this search, which are used by
+       * \ref find_dependency_roots() (and, via \ref element_t::loop_root, by \ref find_roots()
+       * and \ref find_error_roots() too).
+       *
+       * \note A loop is only reported for a true back-edge, i.e. reaching an element that is
+       * still an ancestor on the current DFS path. Reaching an element that was already fully processed via some other, unrelated path - e.g. a
+       * diamond-shaped (reconverging, acyclic) dependency graph - is not a loop and is not reported as one.
+       *
+       * \param from The starting element of the DFS.
+       * \param loop_detected_out If not `nullptr`, it will be set to `true` if a loop was detected during the search, to `false` otherwise.
+       *
+       * \return a vector of roots found during this search.
+       */
       std::vector<const element_t*> DFS(element_t* from, bool* loop_detected_out = nullptr);
 
-      element_t* add_new_element(const std::string& topic_name, const node_id_t& node_id = {});
+      element_t* add_new_element(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher = std::nullopt);
 
       element_t* add_new_element(const node_id_t& node_id);
 
