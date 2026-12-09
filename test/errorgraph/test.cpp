@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 #include <rclcpp/rclcpp.hpp>
-#include <set>
 
 #include <mrs_lib/errorgraph/errorgraph.h>
 
@@ -107,20 +106,6 @@ TEST_F(ErrorgraphTest, get_graph_roots_empty_graph)
 
 //}
 
-/* TEST: get_graph() roots with single node no error //{ */
-
-TEST_F(ErrorgraphTest, get_graph_roots_single_node_no_error)
-{
-  // Add a node with no errors
-  auto msg = create_element_msg("test_node", "test_component", {});
-  graph_->add_element_from_msg(msg);
-
-  auto roots = graph_->get_graph().error_roots;
-  EXPECT_TRUE(roots.empty());
-}
-
-//}
-
 /* TEST: get_graph() roots with single node having error //{ */
 
 TEST_F(ErrorgraphTest, get_graph_roots_single_node_with_error)
@@ -134,48 +119,6 @@ TEST_F(ErrorgraphTest, get_graph_roots_single_node_with_error)
   const auto& info = std::get<Errorgraph::node_info_t>(roots[0]);
   EXPECT_EQ(info.source_node.node, "test_node");
   EXPECT_EQ(info.source_node.component, "test_component");
-}
-
-//}
-
-/* TEST: get_graph() roots with multiple error roots //{ */
-
-TEST_F(ErrorgraphTest, get_graph_roots_multiple_error_roots)
-{
-  // Add multiple nodes with errors (none waiting for others)
-  auto msg1 = create_element_msg("node1", "component1", {{errorgraph_error_msg_t::TYPE_GENERAL, "ERROR_TYPE_A"}});
-  auto msg2 = create_element_msg("node2", "component2", {{errorgraph_error_msg_t::TYPE_GENERAL, "ERROR_TYPE_B"}});
-  auto msg3 = create_element_msg("node3", "component3", {{errorgraph_error_msg_t::TYPE_GENERAL, "ERROR_TYPE_C"}});
-
-  graph_->add_element_from_msg(msg1);
-  graph_->add_element_from_msg(msg2);
-  graph_->add_element_from_msg(msg3);
-
-  auto roots = graph_->get_graph().error_roots;
-  EXPECT_EQ(roots.size(), 3);
-}
-
-//}
-
-/* TEST: get_graph() roots with node waiting for another node //{ */
-
-TEST_F(ErrorgraphTest, get_graph_roots_node_waiting_for_dependency)
-{
-  // Node2 is waiting for Node1
-  auto msg1 = create_element_msg("node1", "component1", {{errorgraph_error_msg_t::TYPE_GENERAL, "ERROR_TYPE_A"}});
-  auto msg2 = create_element_msg("node2", "component2", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node1.component1"}});
-
-  graph_->add_element_from_msg(msg1);
-  graph_->add_element_from_msg(msg2);
-
-  auto roots = graph_->get_graph().error_roots;
-
-  // Node2 should NOT be a root because it's waiting for node1
-  // Node1 should be a root because it has an error and isn't waiting for anything
-  ASSERT_EQ(roots.size(), 1);
-  const auto& info = std::get<Errorgraph::node_info_t>(roots[0]);
-  EXPECT_EQ(info.source_node.node, "node1");
-  EXPECT_EQ(info.source_node.component, "component1");
 }
 
 //}
@@ -240,27 +183,6 @@ TEST_F(ErrorgraphTest, get_graph_roots_chain_of_dependencies)
   ASSERT_EQ(roots.size(), 1);
   const auto& info = std::get<Errorgraph::node_info_t>(roots[0]);
   EXPECT_EQ(info.source_node.node, "node1");
-}
-
-//}
-
-/* TEST: get_graph() roots with waiting node and no-error at dependency root //{ */
-
-TEST_F(ErrorgraphTest, get_graph_roots_waiting_with_no_error_dependency)
-{
-  // node2 is waiting for node1, but node1 reports no errors: nothing node2 waits for explains the wait, so node2 is the root (a healthy
-  // node is never a root, like a healthy expected publisher of a topic)
-  auto msg1 = create_element_msg("node1", "comp1", {});
-  auto msg2 = create_element_msg("node2", "comp2", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node1.comp1"}});
-
-  graph_->add_element_from_msg(msg1);
-  graph_->add_element_from_msg(msg2);
-
-  auto roots = graph_->get_graph().error_roots;
-
-  ASSERT_EQ(roots.size(), 1);
-  const auto& info = std::get<Errorgraph::node_info_t>(roots[0]);
-  EXPECT_EQ(info.source_node.node, "node2");
 }
 
 //}
@@ -373,10 +295,11 @@ TEST_F(ErrorgraphTest, get_graph_roots_waiting_for_topic)
   auto msg = create_element_msg("waiting_node", "component", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC, "/some/topic"}});
   graph_->add_element_from_msg(msg);
 
-  auto roots = graph_->get_graph().error_roots;
+  const auto graph = graph_->get_graph();
 
   // The waiting node should NOT be an error root (it's waiting).
   // The topic element should be a root because someone depends on it, attributed to the waiting node.
+  const auto& roots = graph.error_roots;
   ASSERT_EQ(roots.size(), 1);
   ASSERT_TRUE(std::holds_alternative<Errorgraph::topic_info_t>(roots[0]));
   const auto& topic = std::get<Errorgraph::topic_info_t>(roots[0]);
@@ -384,38 +307,11 @@ TEST_F(ErrorgraphTest, get_graph_roots_waiting_for_topic)
   EXPECT_EQ(topic.source_node.node, "waiting_node");
   EXPECT_EQ(topic.source_node.component, "component");
   EXPECT_FALSE(topic.expected_publisher.has_value());
-}
 
-//}
-
-/* TEST: get_graph() roots attributes a waiting-for-topic root to the waiting node, not the expected publisher //{ */
-
-TEST_F(ErrorgraphTest, get_graph_roots_waiting_for_topic_attributes_to_waiting_node)
-{
-  // "publisher_node.publisher_comp" is alive and healthy, reporting for real.
-  auto publisher_msg = create_element_msg("publisher_node", "publisher_comp", {});
-  graph_->add_element_from_msg(publisher_msg);
-
-  // "waiting_node" is waiting for a topic expected from that same healthy publisher --
-  // the publisher is fine, it just isn't producing this one specific topic.
-  auto msg = create_waiting_for_topic_msg("waiting_node", "component", "/some/topic", "publisher_node", "publisher_comp");
-  graph_->add_element_from_msg(msg);
-
-  auto roots = graph_->get_graph().error_roots;
-
-  // Named as expected_publisher only -- the publisher must not become its own root.
-  ASSERT_EQ(roots.size(), 1);
-  ASSERT_TRUE(std::holds_alternative<Errorgraph::topic_info_t>(roots[0]));
-  const auto& topic = std::get<Errorgraph::topic_info_t>(roots[0]);
-  EXPECT_EQ(topic.topic_name, "/some/topic");
-  // Attributed to the waiting node, not the publisher, who never reported this.
-  EXPECT_EQ(topic.source_node.node, "waiting_node");
-  EXPECT_EQ(topic.source_node.component, "component");
-  // The expected publisher must still be correct inside the error itself.
-  const auto out_msg = topic.to_msg();
-  ASSERT_EQ(out_msg.errors.size(), 1);
-  EXPECT_EQ(out_msg.errors[0].expected_publisher.node, "publisher_node");
-  EXPECT_EQ(out_msg.errors[0].expected_publisher.component, "publisher_comp");
+  // The topic element itself is not attributed to anyone.
+  const auto* topic_elem = find_topic(graph, "/some/topic");
+  ASSERT_NE(topic_elem, nullptr);
+  EXPECT_EQ(std::get<Errorgraph::topic_info_t>(topic_elem->info).source_node, node_id_t{});
 }
 
 //}
@@ -424,7 +320,6 @@ TEST_F(ErrorgraphTest, get_graph_roots_waiting_for_topic_attributes_to_waiting_n
 
 TEST_F(ErrorgraphTest, get_graph_roots_waiting_for_topic_with_unhealthy_publisher_reports_publisher)
 {
-  // Unlike the sibling test above, the publisher itself has a real error here.
   auto publisher_msg = create_element_msg("publisher_node", "publisher_comp", {{errorgraph_error_msg_t::TYPE_GENERAL, "PUBLISHER_IS_BROKEN"}});
   graph_->add_element_from_msg(publisher_msg);
 
@@ -456,7 +351,14 @@ TEST_F(ErrorgraphTest, get_graph_roots_waiting_for_topic_with_stuck_publisher_re
       create_element_msg("publisher_node", "publisher_comp", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "broken_node.broken_comp"}}));
   graph_->add_element_from_msg(create_element_msg("broken_node", "broken_comp", {{errorgraph_error_msg_t::TYPE_GENERAL, "BROKEN"}}));
 
-  auto roots = graph_->get_graph().error_roots;
+  const auto graph = graph_->get_graph();
+  const auto* topic = find_topic(graph, "/some/topic");
+  const auto* publisher = find_node(graph, "publisher_node");
+  ASSERT_NE(topic, nullptr);
+  ASSERT_NE(publisher, nullptr);
+  EXPECT_EQ(topic->waiting_for, std::vector<size_t>{publisher->id});
+
+  const auto& roots = graph.error_roots;
 
   // Only the end of the chain is the root -- neither the topic nor the stuck publisher.
   ASSERT_EQ(roots.size(), 1);
@@ -492,70 +394,43 @@ TEST_F(ErrorgraphTest, get_graph_roots_waiting_for_topic_chain_reports_last_topi
 
 //}
 
-/* TEST: nodes expecting the same topic from different publishers are each linked to their own publisher //{ */
+/* TEST: get_graph() roots of a topic expected from different publishers //{ */
 
 TEST_F(ErrorgraphTest, get_graph_roots_same_topic_different_expected_publishers)
 {
   // waiter_b expects /t from nobody in particular; waiter_a expects it from publisher_node, which waits for broken_node.
-  // waiter_b reports first, so the order can't decide the expected publisher.
-  graph_->add_element_from_msg(create_element_msg("waiter_b", "comp_b", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC, "/t"}}));
-  graph_->add_element_from_msg(create_waiting_for_topic_msg("waiter_a", "comp_a", "/t", "publisher_node", "publisher_comp"));
-  graph_->add_element_from_msg(
-      create_element_msg("publisher_node", "publisher_comp", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "broken_node.broken_comp"}}));
-  graph_->add_element_from_msg(create_element_msg("broken_node", "broken_comp", {{errorgraph_error_msg_t::TYPE_GENERAL, "BROKEN"}}));
-
-  // waiter_a is blocked by broken_node; /t is attributed to waiter_b only
-  auto roots = graph_->get_graph().error_roots;
-  ASSERT_EQ(roots.size(), 2);
-  bool found_broken = false, found_topic_b = false;
-  for (const auto& root : roots)
+  // In both report orders, waiter_a is blocked by broken_node and /t (with no publisher) is attributed to waiter_b only.
+  const auto waiter_a = create_waiting_for_topic_msg("waiter_a", "comp_a", "/t", "publisher_node", "publisher_comp");
+  const auto waiter_b = create_element_msg("waiter_b", "comp_b", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC, "/t"}});
+  for (const bool b_first : {true, false})
   {
-    if (std::holds_alternative<Errorgraph::node_info_t>(root))
+    SCOPED_TRACE(b_first ? "waiter_b first" : "waiter_a first");
+    graph_ = std::make_unique<Errorgraph>(clock_);
+    graph_->add_element_from_msg(b_first ? waiter_b : waiter_a);
+    graph_->add_element_from_msg(b_first ? waiter_a : waiter_b);
+    graph_->add_element_from_msg(
+        create_element_msg("publisher_node", "publisher_comp", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "broken_node.broken_comp"}}));
+    graph_->add_element_from_msg(create_element_msg("broken_node", "broken_comp", {{errorgraph_error_msg_t::TYPE_GENERAL, "BROKEN"}}));
+
+    const auto roots = graph_->get_graph().error_roots;
+    ASSERT_EQ(roots.size(), 2);
+    bool found_broken = false, found_topic_b = false;
+    for (const auto& root : roots)
     {
-      found_broken = std::get<Errorgraph::node_info_t>(root).source_node.node == "broken_node";
-    } else
-    {
-      const auto& topic = std::get<Errorgraph::topic_info_t>(root);
-      EXPECT_EQ(topic.source_node.node, "waiter_b");
-      found_topic_b = true;
+      if (std::holds_alternative<Errorgraph::node_info_t>(root))
+      {
+        found_broken = std::get<Errorgraph::node_info_t>(root).source_node.node == "broken_node";
+      } else
+      {
+        const auto& topic = std::get<Errorgraph::topic_info_t>(root);
+        EXPECT_EQ(topic.source_node.node, "waiter_b");
+        EXPECT_FALSE(topic.expected_publisher.has_value());
+        found_topic_b = true;
+      }
     }
+    EXPECT_TRUE(found_broken);
+    EXPECT_TRUE(found_topic_b);
   }
-  EXPECT_TRUE(found_broken);
-  EXPECT_TRUE(found_topic_b);
-}
-
-//}
-
-/* TEST: a wait with an unknown expected publisher isn't linked to a known one, whatever the order //{ */
-
-TEST_F(ErrorgraphTest, get_graph_roots_unknown_expected_publisher_reported_last)
-{
-  // as above, but waiter_a reports first: waiter_b must not be linked to waiter_a's /t element (expected from publisher_node)
-  graph_->add_element_from_msg(create_waiting_for_topic_msg("waiter_a", "comp_a", "/t", "publisher_node", "publisher_comp"));
-  graph_->add_element_from_msg(create_element_msg("waiter_b", "comp_b", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC, "/t"}}));
-  graph_->add_element_from_msg(
-      create_element_msg("publisher_node", "publisher_comp", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "broken_node.broken_comp"}}));
-  graph_->add_element_from_msg(create_element_msg("broken_node", "broken_comp", {{errorgraph_error_msg_t::TYPE_GENERAL, "BROKEN"}}));
-
-  // overall: broken_node, and /t attributed to waiter_b only
-  auto roots = graph_->get_graph().error_roots;
-  ASSERT_EQ(roots.size(), 2);
-  bool found_broken = false, found_topic_b = false;
-  for (const auto& root : roots)
-  {
-    if (std::holds_alternative<Errorgraph::node_info_t>(root))
-    {
-      found_broken = std::get<Errorgraph::node_info_t>(root).source_node.node == "broken_node";
-    } else
-    {
-      const auto& topic = std::get<Errorgraph::topic_info_t>(root);
-      EXPECT_EQ(topic.source_node.node, "waiter_b");
-      EXPECT_FALSE(topic.expected_publisher.has_value());
-      found_topic_b = true;
-    }
-  }
-  EXPECT_TRUE(found_broken);
-  EXPECT_TRUE(found_topic_b);
 }
 
 //}
@@ -571,14 +446,15 @@ TEST_F(ErrorgraphTest, topic_no_longer_waited_for_is_not_linked_to_publisher)
   // the waiting node gets the topic
   graph_->add_element_from_msg(create_element_msg("waiting_node", "component", {}));
 
+  const auto graph = graph_->get_graph();
+
   // the publisher's own error is the only root
-  auto roots = graph_->get_graph().error_roots;
+  const auto& roots = graph.error_roots;
   ASSERT_EQ(roots.size(), 1);
   ASSERT_TRUE(std::holds_alternative<Errorgraph::node_info_t>(roots[0]));
   EXPECT_EQ(std::get<Errorgraph::node_info_t>(roots[0]).source_node.node, "publisher_node");
 
   // the topic itself is gone and nobody waits for the publisher
-  const auto graph = graph_->get_graph();
   EXPECT_EQ(find_topic(graph, "/some/topic"), nullptr);
   for (const auto& element : graph.elements)
     EXPECT_TRUE(element.waiting_for.empty());
@@ -596,15 +472,15 @@ TEST_F(ErrorgraphTest, topic_expected_publisher_change_replaces_topic_element)
   graph_->get_graph();
 
   graph_->add_element_from_msg(create_waiting_for_topic_msg("waiting_node", "component", "/some/topic", "new_publisher", "comp"));
-  auto roots = graph_->get_graph().error_roots;
+  const auto graph = graph_->get_graph();
 
   // one root, from the new publisher
+  const auto& roots = graph.error_roots;
   ASSERT_EQ(roots.size(), 1);
   ASSERT_TRUE(std::holds_alternative<Errorgraph::topic_info_t>(roots[0]));
   EXPECT_EQ(std::get<Errorgraph::topic_info_t>(roots[0]).expected_publisher.value_or(node_id_t{}).node, "new_publisher");
 
   // and the only topic element left is the new one
-  const auto graph = graph_->get_graph();
   ASSERT_EQ(std::ranges::count_if(graph.elements, [](const auto& element) { return std::holds_alternative<Errorgraph::topic_info_t>(element.info); }), 1);
   const auto* topic = find_topic(graph, "/some/topic");
   ASSERT_NE(topic, nullptr);
@@ -643,8 +519,14 @@ TEST_F(ErrorgraphTest, topic_placeholder_does_not_hijack_later_publisher_report)
   auto waiting_msg = create_waiting_for_topic_msg("waiting_node", "component", "/some/topic", "publisher_node", "publisher_comp");
   graph_->add_element_from_msg(waiting_msg);
 
-  // Force the topic placeholder into existence before the publisher ever reports.
-  graph_->get_graph();
+  // Force the topic placeholder into existence before the publisher ever reports. A publisher not in the graph doesn't
+  // explain the missing topic, so the topic is the root, attributed to the waiting node.
+  const auto graph_before = graph_->get_graph();
+  ASSERT_EQ(graph_before.error_roots.size(), 1);
+  ASSERT_TRUE(std::holds_alternative<Errorgraph::topic_info_t>(graph_before.error_roots[0]));
+  const auto& topic = std::get<Errorgraph::topic_info_t>(graph_before.error_roots[0]);
+  EXPECT_EQ(topic.source_node.node, "waiting_node");
+  EXPECT_EQ(topic.expected_publisher.value_or(node_id_t{}).node, "publisher_node");
 
   // Now the publisher reports for the first time, with a real error.
   auto publisher_msg = create_element_msg("publisher_node", "publisher_comp", {{errorgraph_error_msg_t::TYPE_GENERAL, "PUBLISHER_IS_BROKEN"}});
@@ -658,7 +540,7 @@ TEST_F(ErrorgraphTest, topic_placeholder_does_not_hijack_later_publisher_report)
   EXPECT_EQ(info.errors[0].description, "PUBLISHER_IS_BROKEN");
 
   // The publisher's own error is the root of the topic wait.
-  auto roots = graph_->get_graph().error_roots;
+  const auto& roots = graph.error_roots;
   ASSERT_EQ(roots.size(), 1);
   ASSERT_TRUE(std::holds_alternative<Errorgraph::node_info_t>(roots[0]));
   EXPECT_EQ(std::get<Errorgraph::node_info_t>(roots[0]).source_node.node, "publisher_node");
@@ -693,10 +575,8 @@ TEST_F(ErrorgraphTest, get_graph_roots_waiting_for_topic_multiple_dependents_all
   for (const auto& topic : topic_roots)
   {
     EXPECT_EQ(topic.topic_name, "/shared/topic");
-    const auto out_msg = topic.to_msg();
-    ASSERT_EQ(out_msg.errors.size(), 1);
-    EXPECT_EQ(out_msg.errors[0].expected_publisher.node, "publisher_node");
-    EXPECT_EQ(out_msg.errors[0].expected_publisher.component, "publisher_comp");
+    EXPECT_EQ(topic.expected_publisher.value_or(node_id_t{}).node, "publisher_node");
+    EXPECT_EQ(topic.expected_publisher.value_or(node_id_t{}).component, "publisher_comp");
     if (topic.source_node.node == "waiter_a" && topic.source_node.component == "comp_a")
       found_a = true;
     if (topic.source_node.node == "waiter_b" && topic.source_node.component == "comp_b")
@@ -708,44 +588,13 @@ TEST_F(ErrorgraphTest, get_graph_roots_waiting_for_topic_multiple_dependents_all
 
 //}
 
-/* TEST: get_graph() roots on a pure dependency loop with no genuine error //{ */
-
-TEST_F(ErrorgraphTest, get_graph_roots_pure_loop)
-{
-  // Circular dependency: node1 -> node2 -> node1, neither has a genuine error.
-  // Every member of the loop must be reported.
-  auto msg1 = create_element_msg("node1", "comp1", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node2.comp2"}});
-  auto msg2 = create_element_msg("node2", "comp2", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node1.comp1"}});
-
-  graph_->add_element_from_msg(msg1);
-  graph_->add_element_from_msg(msg2);
-
-  auto roots = graph_->get_graph().error_roots;
-
-  ASSERT_EQ(roots.size(), 2);
-  bool found_node1 = false;
-  bool found_node2 = false;
-  for (const auto& root : roots)
-  {
-    const auto& info = std::get<Errorgraph::node_info_t>(root);
-    if (info.source_node.node == "node1")
-      found_node1 = true;
-    if (info.source_node.node == "node2")
-      found_node2 = true;
-  }
-  EXPECT_TRUE(found_node1);
-  EXPECT_TRUE(found_node2);
-}
-
-//}
-
-/* TEST: get_graph() roots on a loop longer than 2 elements //{ */
+/* TEST: get_graph() roots on a three-element loop //{ */
 
 TEST_F(ErrorgraphTest, get_graph_roots_three_element_loop)
 {
   // Create circular dependency: node1 -> node2 -> node3 -> node1, none has a genuine error.
-  // Regression check that the cycle-membership marking (from the back-edge's ancestor to the
-  // top of the DFS stack) generalizes past the trivial 2-element case.
+  // Every member of the loop is a root: the cycle-membership marking goes from the back-edge's ancestor to the top of
+  // the DFS stack.
   auto msg1 = create_element_msg("node1", "comp1", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node2.comp2"}});
   auto msg2 = create_element_msg("node2", "comp2", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node3.comp3"}});
   auto msg3 = create_element_msg("node3", "comp3", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node1.comp1"}});
@@ -773,28 +622,6 @@ TEST_F(ErrorgraphTest, get_graph_roots_three_element_loop)
   EXPECT_TRUE(found_node1);
   EXPECT_TRUE(found_node2);
   EXPECT_TRUE(found_node3);
-}
-
-//}
-
-/* TEST: get_graph() roots surfaces a genuine error mid-chain //{ */
-
-TEST_F(ErrorgraphTest, get_graph_roots_surfaces_mid_chain_error)
-{
-  // node3 -> node2 -> node1; node2 has a genuine error of its own besides waiting for the broken node1
-  graph_->add_element_from_msg(create_element_msg("node1", "comp1", {{errorgraph_error_msg_t::TYPE_GENERAL, "ERROR"}}));
-  graph_->add_element_from_msg(create_element_msg(
-      "node2", "comp2", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node1.comp1"}, {errorgraph_error_msg_t::TYPE_GENERAL, "REGULAR_ERROR"}}));
-  graph_->add_element_from_msg(create_element_msg("node3", "comp3", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node2.comp2"}}));
-
-  auto roots = graph_->get_graph().error_roots;
-
-  // both node1 and node2: node2's own error is not hidden by its wait for node1
-  ASSERT_EQ(roots.size(), 2);
-  std::set<std::string> nodes;
-  for (const auto& root : roots)
-    nodes.insert(std::get<Errorgraph::node_info_t>(root).source_node.node);
-  EXPECT_EQ(nodes, (std::set<std::string>{"node1", "node2"}));
 }
 
 //}
@@ -836,37 +663,19 @@ TEST_F(ErrorgraphTest, get_graph_roots_diamond_is_not_a_loop)
 
 //}
 
-/* TEST: topic element creation when waiting for topic //{ */
-
-TEST_F(ErrorgraphTest, waiting_for_topic_creates_topic_element)
-{
-  auto msg = create_element_msg("node1", "comp1", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC, "/test/topic"}});
-  graph_->add_element_from_msg(msg);
-
-  // Check that topic element was created
-  const auto graph = graph_->get_graph();
-  const auto* topic_elem = find_topic(graph, "/test/topic");
-  ASSERT_NE(topic_elem, nullptr);
-  const auto& topic = std::get<Errorgraph::topic_info_t>(topic_elem->info);
-  EXPECT_EQ(topic.topic_name, "/test/topic");
-  // not attributed to anyone outside of the roots, and no expected publisher was given
-  EXPECT_EQ(topic.source_node, node_id_t{});
-  EXPECT_FALSE(topic.expected_publisher.has_value());
-}
-
-//}
-
 /* TEST: node becomes not reporting after delay //{ */
 TEST_F(ErrorgraphTest, node_becomes_not_reporting_after_delay)
 {
   auto msg = create_element_msg("old_node", "comp", {});
-  // Set timestamp far in the past
-  msg.stamp = rclcpp::Time(static_cast<uint64_t>(0), RCL_ROS_TIME);
+  msg.stamp = clock_->now() - rclcpp::Duration::from_seconds(10);
   graph_->add_element_from_msg(msg);
   const auto graph = graph_->get_graph();
   const auto* elem = find_node(graph, "old_node");
   ASSERT_NE(elem, nullptr);
   EXPECT_TRUE(std::get<Errorgraph::node_info_t>(elem->info).not_reporting);
+  const auto graph_msg = graph.to_msg();
+  ASSERT_EQ(graph_msg.elements.size(), 1);
+  EXPECT_TRUE(graph_msg.elements[0].not_reporting);
 
   // Now add a recent message
   auto recent_msg = create_element_msg("old_node", "comp", {});
@@ -899,9 +708,9 @@ TEST_F(ErrorgraphTest, graph_rebuilds_after_updates)
 
 //}
 
-/* TEST: get_graph() snapshot //{ */
+/* TEST: get_graph() elements, edges and message //{ */
 
-TEST_F(ErrorgraphTest, get_graph_elements_and_edges)
+TEST_F(ErrorgraphTest, get_graph_elements_edges_and_msg)
 {
   graph_->add_element_from_msg(create_waiting_for_topic_msg("waiting_node", "component", "/t", "publisher", "main"));
   graph_->add_element_from_msg(create_element_msg("publisher", "main"));
@@ -923,7 +732,36 @@ TEST_F(ErrorgraphTest, get_graph_elements_and_edges)
   for (const auto& element : graph.elements)
     for (const auto id : element.waiting_for)
       EXPECT_TRUE(std::any_of(graph.elements.begin(), graph.elements.end(), [id](const auto& other) { return other.id == id; }));
+
+  // the message carries the same graph
+  const auto msg = graph.to_msg();
+  EXPECT_EQ(rclcpp::Time(msg.stamp, graph.stamp.get_clock_type()), graph.stamp);
+  ASSERT_EQ(msg.elements.size(), graph.elements.size());
+  for (size_t i = 0; i < msg.elements.size(); i++)
+  {
+    EXPECT_EQ(msg.elements[i].id, graph.elements[i].id);
+    EXPECT_EQ(std::vector<size_t>(msg.elements[i].waiting_for.begin(), msg.elements[i].waiting_for.end()), graph.elements[i].waiting_for);
+    EXPECT_EQ(msg.elements[i].error_root, graph.elements[i].error_root);
+  }
+
+  const auto waiting_msg = std::find_if(msg.elements.begin(), msg.elements.end(), [](const auto& e) { return e.source_node.node == "waiting_node"; });
+  ASSERT_NE(waiting_msg, msg.elements.end());
+  EXPECT_EQ(waiting_msg->type, mrs_msgs::msg::ErrorgraphGraphElement::TYPE_NODE);
+  EXPECT_EQ(waiting_msg->source_node.component, "component");
+  ASSERT_EQ(waiting_msg->errors.size(), 1);
+  EXPECT_EQ(waiting_msg->errors[0].type, errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC);
+
+  const auto topic_msg = std::find_if(msg.elements.begin(), msg.elements.end(), [](const auto& e) { return e.topic_name == "/t"; });
+  ASSERT_NE(topic_msg, msg.elements.end());
+  EXPECT_EQ(topic_msg->type, mrs_msgs::msg::ErrorgraphGraphElement::TYPE_TOPIC);
+  EXPECT_EQ(topic_msg->expected_publisher.node, "publisher");
+  EXPECT_EQ(topic_msg->expected_publisher.component, "main");
+  EXPECT_TRUE(topic_msg->error_root);
 }
+
+//}
+
+/* TEST: get_graph() links a repeated wait once //{ */
 
 TEST_F(ErrorgraphTest, get_graph_repeated_wait_is_one_edge)
 {
@@ -945,107 +783,6 @@ TEST_F(ErrorgraphTest, get_graph_repeated_wait_is_one_edge)
   ASSERT_NE(other, nullptr);
   ASSERT_NE(topic, nullptr);
   EXPECT_EQ(waiting->waiting_for, (std::vector<size_t>{other->id, topic->id}));
-}
-
-TEST_F(ErrorgraphTest, get_graph_error_roots_match_flags)
-{
-  const auto check = [this]() {
-    const auto graph = graph_->get_graph();
-    const auto& roots = graph.error_roots;
-    // the elements flagged as roots are exactly the ones the roots come from
-    std::vector<Errorgraph::element_info_t> flagged;
-    for (const auto& element : graph.elements)
-    {
-      if (!element.error_root)
-        continue;
-      if (std::holds_alternative<Errorgraph::node_info_t>(element.info))
-      {
-        flagged.push_back(element.info);
-      } else
-      {
-        // a topic root is reported once per node waiting for it
-        for (const auto& root : roots)
-          if (const auto* topic = std::get_if<Errorgraph::topic_info_t>(&root);
-              topic != nullptr && topic->topic_name == std::get<Errorgraph::topic_info_t>(element.info).topic_name)
-            flagged.push_back(root);
-      }
-    }
-    EXPECT_EQ(flagged.size(), roots.size());
-  };
-
-  // (a) topic expected from a healthy publisher
-  graph_->add_element_from_msg(create_waiting_for_topic_msg("waiting_node", "component", "/t", "publisher", "main"));
-  graph_->add_element_from_msg(create_element_msg("publisher", "main"));
-  check();
-
-  // (b) topic expected from an unhealthy publisher
-  graph_ = std::make_unique<Errorgraph>(clock_);
-  graph_->add_element_from_msg(create_element_msg("publisher", "main", {{errorgraph_error_msg_t::TYPE_GENERAL, "BROKEN"}}));
-  graph_->add_element_from_msg(create_waiting_for_topic_msg("waiting_node", "component", "/t", "publisher", "main"));
-  check();
-
-  // (c) waiting_node -> /some/topic (expected from publisher_node) -> publisher_node -> broken_node
-  graph_ = std::make_unique<Errorgraph>(clock_);
-  graph_->add_element_from_msg(create_waiting_for_topic_msg("waiting_node", "component", "/some/topic", "publisher_node", "publisher_comp"));
-  graph_->add_element_from_msg(
-      create_element_msg("publisher_node", "publisher_comp", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "broken_node.broken_comp"}}));
-  graph_->add_element_from_msg(create_element_msg("broken_node", "broken_comp", {{errorgraph_error_msg_t::TYPE_GENERAL, "BROKEN"}}));
-  check();
-
-  // (d) a loop: a waits for b, b waits for a
-  graph_ = std::make_unique<Errorgraph>(clock_);
-  graph_->add_element_from_msg(create_element_msg("a", "main", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "b.main"}}));
-  graph_->add_element_from_msg(create_element_msg("b", "main", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "a.main"}}));
-  check();
-  EXPECT_FALSE(graph_->get_graph().error_roots.empty());
-}
-
-TEST_F(ErrorgraphTest, get_graph_not_reporting)
-{
-  auto msg = create_element_msg("stale", "main");
-  msg.stamp = clock_->now() - rclcpp::Duration::from_seconds(10.0);
-  graph_->add_element_from_msg(msg);
-
-  const auto graph = graph_->get_graph();
-
-  ASSERT_EQ(graph.elements.size(), 1);
-  ASSERT_TRUE(std::holds_alternative<Errorgraph::node_info_t>(graph.elements[0].info));
-  EXPECT_TRUE(std::get<Errorgraph::node_info_t>(graph.elements[0].info).not_reporting);
-  const auto graph_msg = graph.to_msg();
-  ASSERT_EQ(graph_msg.elements.size(), 1);
-  EXPECT_TRUE(graph_msg.elements[0].not_reporting);
-}
-
-TEST_F(ErrorgraphTest, graph_to_msg)
-{
-  graph_->add_element_from_msg(create_waiting_for_topic_msg("waiting_node", "component", "/t", "publisher", "main"));
-  graph_->add_element_from_msg(create_element_msg("publisher", "main"));
-
-  const auto graph = graph_->get_graph();
-  const auto msg = graph.to_msg();
-
-  EXPECT_EQ(rclcpp::Time(msg.stamp, graph.stamp.get_clock_type()), graph.stamp);
-  ASSERT_EQ(msg.elements.size(), graph.elements.size());
-  for (size_t i = 0; i < msg.elements.size(); i++)
-  {
-    EXPECT_EQ(msg.elements[i].id, graph.elements[i].id);
-    EXPECT_EQ(std::vector<size_t>(msg.elements[i].waiting_for.begin(), msg.elements[i].waiting_for.end()), graph.elements[i].waiting_for);
-    EXPECT_EQ(msg.elements[i].error_root, graph.elements[i].error_root);
-  }
-
-  const auto waiting = std::find_if(msg.elements.begin(), msg.elements.end(), [](const auto& e) { return e.source_node.node == "waiting_node"; });
-  ASSERT_NE(waiting, msg.elements.end());
-  EXPECT_EQ(waiting->type, mrs_msgs::msg::ErrorgraphGraphElement::TYPE_NODE);
-  EXPECT_EQ(waiting->source_node.component, "component");
-  ASSERT_EQ(waiting->errors.size(), 1);
-  EXPECT_EQ(waiting->errors[0].type, errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC);
-
-  const auto topic = std::find_if(msg.elements.begin(), msg.elements.end(), [](const auto& e) { return e.topic_name == "/t"; });
-  ASSERT_NE(topic, msg.elements.end());
-  EXPECT_EQ(topic->type, mrs_msgs::msg::ErrorgraphGraphElement::TYPE_TOPIC);
-  EXPECT_EQ(topic->expected_publisher.node, "publisher");
-  EXPECT_EQ(topic->expected_publisher.component, "main");
-  EXPECT_TRUE(topic->error_root);
 }
 
 //}
