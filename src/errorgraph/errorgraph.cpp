@@ -20,7 +20,7 @@ namespace mrs_lib
       roots.reserve(raw_roots.size());
       for (const auto* el : raw_roots)
       {
-        const auto infos = el->to_infos();
+        const auto infos = el->to_root_infos();
         roots.insert(std::end(roots), std::begin(infos), std::end(infos));
       }
       return roots;
@@ -55,7 +55,7 @@ namespace mrs_lib
         if (is_root)
           roots.push_back(elem);
 
-        stack.push_back(frame_t{elem, std::move(waited_for), 0});
+        stack.push_back(frame_t{elem, waited_for, 0});
       };
 
       push_frame(from);
@@ -128,7 +128,7 @@ namespace mrs_lib
       {
         if (el_ptr->is_error_root())
         {
-          const auto infos = el_ptr->to_infos();
+          const auto infos = el_ptr->to_root_infos();
           roots.insert(std::end(roots), std::begin(infos), std::end(infos));
         }
       }
@@ -143,7 +143,7 @@ namespace mrs_lib
       {
         if (!el_ptr->is_only_waiting_for() || el_ptr->loop_root)
         {
-          const auto infos = el_ptr->to_infos();
+          const auto infos = el_ptr->to_root_infos();
           roots.insert(std::end(roots), std::begin(infos), std::end(infos));
         }
       }
@@ -331,7 +331,7 @@ namespace mrs_lib
         return node_info_t{source_node, errors, stamp, is_not_reporting()};
     }
 
-    std::vector<Errorgraph::element_info_t> Errorgraph::element_t::to_infos() const
+    std::vector<Errorgraph::element_info_t> Errorgraph::element_t::to_root_infos() const
     {
       if (type != type_t::topic)
         return {to_info()};

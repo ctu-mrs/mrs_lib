@@ -310,8 +310,8 @@ namespace mrs_lib
         /**
          * \brief Checks if a node has a problem that nothing in \p waited_for explains.
          *
-         * \param node  The node to check.
-         * \param waited_for  The list of elements that could explain the problem. Should be obtained with find_elements_waited_for(), passed as an extra parameter for efficiency where this method is used.
+         * \param waited_for  The list of elements that could explain the problem. Should be obtained with find_elements_waited_for(), passed as an extra
+         * parameter for efficiency where this method is used.
          *
          * \return false for a healthy node.
          */
@@ -381,12 +381,19 @@ namespace mrs_lib
           return ret;
         }
 
-        /// \brief Convert to a public element_info_t variant.
+        /**
+         * \brief Returns the element as it is.
+         *
+         * \return the element as a public element_info_t variant; a topic without the nodes waiting for it.
+         */
         element_info_t to_info() const;
 
-        /// \brief Convert to public element_info_t variants for a list of roots: one per node waiting for a topic
-        /// (attributed to that node, see \ref topic_info_t), a single one for a node.
-        std::vector<element_info_t> to_infos() const;
+        /**
+         * \brief Returns the element as find_error_roots() reports it.
+         *
+         * \return a node once, a topic once per node waiting for it.
+         */
+        std::vector<element_info_t> to_root_infos() const;
       };
 
       //}
