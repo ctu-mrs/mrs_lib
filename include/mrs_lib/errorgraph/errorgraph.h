@@ -244,8 +244,8 @@ namespace mrs_lib
         static constexpr double DEFAULT_NOT_REPORTING_DELAY_SECONDS = 3.0;
         rclcpp::Duration not_reporting_delay = rclcpp::Duration::from_seconds(DEFAULT_NOT_REPORTING_DELAY_SECONDS);
 
-        std::vector<element_t*> parents;  ///< Elements that depend on (are waiting for) this element.
-        std::vector<element_t*> children; ///< Elements that this element depends on (is waiting for).
+        std::vector<element_t*> parents;  ///< Elements that depend on (are waiting for) this element. Set by \ref Errorgraph::prepare_graph().
+        std::vector<element_t*> children; ///< Elements that this element depends on (is waiting for). Set by \ref Errorgraph::prepare_graph().
         bool visited = false;             ///< Set once this element has been fully processed by \ref Errorgraph::DFS().
         bool on_stack = false;            ///< Set while this element is an ancestor on the current \ref Errorgraph::DFS() path.
         bool loop_root = false;           ///< Set by \ref Errorgraph::DFS() when this element is a member of a genuine dependency loop.
@@ -404,11 +404,8 @@ namespace mrs_lib
       void build_graph();
 
       /**
-       * \brief A depth-first search of the graph used by build_graph() to fill out the whole graph.
-       *
-       * The primary purpose of this method is to fill out the \ref element_t::parents and \ref element_t::children members to build one part of the graph.
-       *
-       * It also marks the members of dependency loops (\ref element_t::loop_root).
+       * \brief A depth-first search of the graph used by build_graph() to mark the members of dependency loops (\ref
+       * element_t::loop_root).
        *
        * \note A loop is only marked for a true back-edge, i.e. reaching an element that is
        * still an ancestor on the current DFS path. Reaching an element that was already fully processed via some other, unrelated path - e.g. a

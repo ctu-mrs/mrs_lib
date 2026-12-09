@@ -13,9 +13,7 @@ namespace mrs_lib
       struct frame_t
       {
         element_t* elem;
-        // elements waited-for by this element
-        std::vector<element_t*> prevs;
-        // index of the next element from `prevs` to be processed by the DFS
+        // index of the next element from `elem->children` to be processed by the DFS
         size_t next_idx = 0;
       };
       std::vector<frame_t> stack;
@@ -24,7 +22,7 @@ namespace mrs_lib
         elem->visited = true;
         elem->on_stack = true;
 
-        stack.push_back(frame_t{elem, find_elements_waited_for(*elem), 0});
+        stack.push_back(frame_t{elem, 0});
       };
 
       push_frame(from);
@@ -32,13 +30,9 @@ namespace mrs_lib
       while (!stack.empty())
       {
         auto& frame = stack.back();
-        if (frame.next_idx < frame.prevs.size())
+        if (frame.next_idx < frame.elem->children.size())
         {
-          element_t* const el = frame.prevs.at(frame.next_idx++);
-
-          // create the both-sided connection
-          el->parents.push_back(frame.elem);
-          frame.elem->children.push_back(el);
+          element_t* const el = frame.elem->children.at(frame.next_idx++);
 
           if (el->on_stack)
           {
@@ -234,6 +228,14 @@ namespace mrs_lib
         element_t* const publisher_el = find_node_element_mutable(el_ptr->expected_publisher.value());
         if (publisher_el != nullptr && !publisher_el->is_no_error())
           el_ptr->unhealthy_publisher = publisher_el;
+      }
+
+      // connect each element with the elements it waits for, both ways
+      for (const auto& el_ptr : elements_)
+      {
+        el_ptr->children = find_elements_waited_for(*el_ptr);
+        for (element_t* const child : el_ptr->children)
+          child->parents.push_back(el_ptr.get());
       }
     }
 
