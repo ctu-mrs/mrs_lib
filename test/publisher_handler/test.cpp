@@ -62,6 +62,12 @@ protected:
     finished_future_ = finished_promise_.get_future();
 
     main_thread_ = std::thread(&Test::spin, this);
+
+    // despin() right after initialize() would otherwise lose its executor_->cancel() (it is ignored before spin() starts) and hang in join()
+    while (!executor_->is_spinning())
+    {
+      std::this_thread::sleep_for(1ms);
+    }
   }
 
   //}
