@@ -7,25 +7,6 @@ namespace mrs_lib
   namespace errorgraph
   {
 
-    std::vector<Errorgraph::element_info_t> Errorgraph::find_dependency_roots(const node_id_t& node_id, bool* loop_detected_out)
-    {
-      // first, make sure that the elements are connected as the graph
-      prepare_graph();
-      const auto elem = find_node_element_mutable(node_id);
-      if (elem == nullptr)
-        return {};
-
-      const auto raw_roots = DFS(elem, loop_detected_out);
-      std::vector<element_info_t> roots;
-      roots.reserve(raw_roots.size());
-      for (const auto* el : raw_roots)
-      {
-        const auto infos = el->to_root_infos();
-        roots.insert(std::end(roots), std::begin(infos), std::end(infos));
-      }
-      return roots;
-    }
-
     std::vector<const Errorgraph::element_t*> Errorgraph::DFS(element_t* from, bool* loop_detected_out)
     {
       std::vector<const element_t*> roots;
@@ -119,21 +100,6 @@ namespace mrs_lib
       graph_up_to_date_ = true;
     }
 
-    std::vector<Errorgraph::element_info_t> Errorgraph::find_error_roots()
-    {
-      build_graph();
-      std::vector<element_info_t> roots;
-      for (const auto& el_ptr : elements_)
-      {
-        if (el_ptr->is_error_root())
-        {
-          const auto infos = el_ptr->to_root_infos();
-          roots.insert(std::end(roots), std::begin(infos), std::end(infos));
-        }
-      }
-      return roots;
-    }
-
     Errorgraph::graph_t Errorgraph::get_graph()
     {
       build_graph();
@@ -188,34 +154,6 @@ namespace mrs_lib
       return ret;
     }
 
-    std::vector<Errorgraph::element_info_t> Errorgraph::find_roots()
-    {
-      build_graph();
-      std::vector<element_info_t> roots;
-      for (const auto& el_ptr : elements_)
-      {
-        if (!el_ptr->is_only_waiting_for() || el_ptr->loop_root)
-        {
-          const auto infos = el_ptr->to_root_infos();
-          roots.insert(std::end(roots), std::begin(infos), std::end(infos));
-        }
-      }
-      return roots;
-    }
-
-    std::vector<Errorgraph::element_info_t> Errorgraph::find_leaves()
-    {
-      build_graph(); // Ensures parent/child relationships are built
-      std::vector<element_info_t> leaves;
-      for (const auto& el_ptr : elements_)
-      {
-        // A leaf has no parents, i.e. no one else in the graph waits for it
-        if (el_ptr->parents.empty())
-          leaves.push_back(el_ptr->to_info());
-      }
-      return leaves;
-    }
-
     std::vector<Errorgraph::element_t*> Errorgraph::find_elements_waited_for(const element_t& by_element)
     {
       std::vector<element_t*> waited_for_elements;
@@ -261,27 +199,6 @@ namespace mrs_lib
         return nullptr;
       else
         return elem_it->get();
-    }
-
-    std::optional<Errorgraph::element_info_t> Errorgraph::find_element(const std::string& topic_name)
-    {
-      // any element of the topic, whatever its expected publisher
-      const auto elem_it = std::ranges::find_if(
-          elements_, [&topic_name](const auto& el_ptr) { return el_ptr->type == element_t::type_t::topic && el_ptr->topic_name == topic_name; });
-      if (elem_it == std::end(elements_))
-        return std::nullopt;
-      auto* elem = elem_it->get();
-      elem->update_not_reporting(clock_->now());
-      return elem->to_info();
-    }
-
-    std::optional<Errorgraph::element_info_t> Errorgraph::find_element(const node_id_t& node_id)
-    {
-      auto* elem = find_node_element_mutable(node_id);
-      if (elem == nullptr)
-        return std::nullopt;
-      elem->update_not_reporting(clock_->now());
-      return elem->to_info();
     }
 
     void Errorgraph::prepare_graph()
