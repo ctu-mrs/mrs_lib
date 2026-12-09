@@ -401,18 +401,17 @@ namespace mrs_lib
 
       element_t* find_node_element_mutable(const node_id_t& node_id);
 
-      /// \brief Find the topic element of the given topic and expected publisher (a topic has one element per expected
-      /// publisher, so that each node waiting for it is linked to the publisher it expects).
-
       /**
-       * \brief Returns the element corresponding to a topic and optionally matching the expected publisher of that topic.
+       * \brief Returns the element of a topic with exactly this expected publisher.
        *
-       * \param topic_name Name of the topic to which the error element should correspond.
-       * \param expected_publisher If specified, the element must also match the expected publisher. Ignored otherwise.
+       * A topic has a separate element for each expected publisher, an unknown one included.
+       *
+       * \param topic_name Name of the topic.
+       * \param expected_publisher Expected publisher of the topic, empty if unknown.
        *
        * \return a raw (non-owning) pointer to the element if found, nullptr otherwise.
        */
-      element_t* find_topic_element_mutable(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher = std::nullopt);
+      element_t* find_topic_element_mutable(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher);
 
       void prepare_graph();
 

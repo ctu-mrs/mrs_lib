@@ -519,6 +519,40 @@ TEST_F(ErrorgraphTest, find_error_roots_same_topic_different_expected_publishers
 
 //}
 
+/* TEST: a wait with an unknown expected publisher isn't linked to a known one, whatever the order //{ */
+
+TEST_F(ErrorgraphTest, find_error_roots_unknown_expected_publisher_reported_last)
+{
+  // as above, but waiter_a reports first: waiter_b must not be linked to waiter_a's /t element (expected from publisher_node)
+  graph_->add_element_from_msg(create_waiting_for_topic_msg("waiter_a", "comp_a", "/t", "publisher_node", "publisher_comp"));
+  graph_->add_element_from_msg(create_element_msg("waiter_b", "comp_b", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC, "/t"}}));
+  graph_->add_element_from_msg(
+      create_element_msg("publisher_node", "publisher_comp", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "broken_node.broken_comp"}}));
+  graph_->add_element_from_msg(create_element_msg("broken_node", "broken_comp", {{errorgraph_error_msg_t::TYPE_GENERAL, "BROKEN"}}));
+
+  // overall: broken_node, and /t attributed to waiter_b only
+  auto roots = graph_->find_error_roots();
+  ASSERT_EQ(roots.size(), 2);
+  bool found_broken = false, found_topic_b = false;
+  for (const auto& root : roots)
+  {
+    if (std::holds_alternative<Errorgraph::node_info_t>(root))
+    {
+      found_broken = std::get<Errorgraph::node_info_t>(root).source_node.node == "broken_node";
+    } else
+    {
+      const auto& topic = std::get<Errorgraph::topic_info_t>(root);
+      EXPECT_EQ(topic.source_node.node, "waiter_b");
+      EXPECT_FALSE(topic.expected_publisher.has_value());
+      found_topic_b = true;
+    }
+  }
+  EXPECT_TRUE(found_broken);
+  EXPECT_TRUE(found_topic_b);
+}
+
+//}
+
 /* TEST: a topic nobody waits for any more doesn't link to its expected publisher //{ */
 
 TEST_F(ErrorgraphTest, topic_no_longer_waited_for_is_not_linked_to_publisher)

@@ -195,20 +195,9 @@ namespace mrs_lib
 
     Errorgraph::element_t* Errorgraph::find_topic_element_mutable(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher)
     {
-      const auto elem_it = std::ranges::find_if(elements_, [&topic_name, &expected_publisher](const auto& el_ptr)
-          {
-            const bool expected_publisher_matches =
-                 // either the expected publisher is not set -> then ignore this check
-                 !expected_publisher.has_value()
-                 // or the expected publisher matches the one of the element
-              || (el_ptr->expected_publisher.has_value()
-                  && el_ptr->expected_publisher.value() == expected_publisher.value());
-            return
-                 el_ptr->type == element_t::type_t::topic
-              && el_ptr->topic_name == topic_name
-              && expected_publisher_matches;
-              ;
-          });
+      const auto elem_it = std::ranges::find_if(elements_, [&topic_name, &expected_publisher](const auto& el_ptr) {
+        return el_ptr->type == element_t::type_t::topic && el_ptr->topic_name == topic_name && el_ptr->expected_publisher == expected_publisher;
+      });
       if (elem_it == std::end(elements_))
         return nullptr;
       else
@@ -230,10 +219,12 @@ namespace mrs_lib
 
     std::optional<Errorgraph::element_info_t> Errorgraph::find_element(const std::string& topic_name)
     {
-      const auto* elem = find_topic_element_mutable(topic_name);
-      if (elem == nullptr)
+      // any element of the topic, whatever its expected publisher
+      const auto elem_it = std::ranges::find_if(
+          elements_, [&topic_name](const auto& el_ptr) { return el_ptr->type == element_t::type_t::topic && el_ptr->topic_name == topic_name; });
+      if (elem_it == std::end(elements_))
         return std::nullopt;
-      return elem->to_info();
+      return (*elem_it)->to_info();
     }
 
     std::optional<Errorgraph::element_info_t> Errorgraph::find_element(const node_id_t& node_id)
