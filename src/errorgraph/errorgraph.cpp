@@ -7,11 +7,8 @@ namespace mrs_lib
   namespace errorgraph
   {
 
-    std::vector<const Errorgraph::element_t*> Errorgraph::DFS(element_t* from, bool* loop_detected_out)
+    void Errorgraph::DFS(element_t* from)
     {
-      std::vector<const element_t*> roots;
-      bool loop_detected = false;
-
       // A helper struct for traversing an error graph potentially containing loops, allowing loop detection and reconstruction.
       struct frame_t
       {
@@ -27,15 +24,7 @@ namespace mrs_lib
         elem->visited = true;
         elem->on_stack = true;
 
-        // pre-find the elements this one is waiting for, if any, to be used in this function
-        const auto waited_for = find_elements_waited_for(*elem);
-
-        // Dependency loop-based root errors are handled below, this only checks other root error causes.
-        const bool is_root = elem->is_error_root(&waited_for);
-        if (is_root)
-          roots.push_back(elem);
-
-        stack.push_back(frame_t{elem, waited_for, 0});
+        stack.push_back(frame_t{elem, find_elements_waited_for(*elem), 0});
       };
 
       push_frame(from);
@@ -58,14 +47,7 @@ namespace mrs_lib
             // membership (el -> ... -> frame.elem -> el), so mark all of it, not just el
             const auto cycle_start = std::find_if(stack.begin(), stack.end(), [el](const frame_t& f) { return f.elem == el; });
             for (auto it = cycle_start; it != stack.end(); ++it)
-            {
-              if (!it->elem->loop_root)
-              {
-                it->elem->loop_root = true;
-                roots.push_back(it->elem);
-              }
-            }
-            loop_detected = true;
+              it->elem->loop_root = true;
           } else if (!el->visited)
           {
             push_frame(el);
@@ -78,10 +60,6 @@ namespace mrs_lib
           stack.pop_back();
         }
       }
-
-      if (loop_detected_out != nullptr)
-        *loop_detected_out = loop_detected;
-      return roots;
     }
 
     void Errorgraph::build_graph()

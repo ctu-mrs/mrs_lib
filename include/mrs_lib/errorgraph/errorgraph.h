@@ -337,14 +337,11 @@ namespace mrs_lib
         }
 
         /**
-         * \brief Checks if a node has a problem that nothing in \p waited_for explains.
-         *
-         * \param waited_for  The list of elements that could explain the problem. Should be obtained with find_elements_waited_for(), passed as an extra
-         * parameter for efficiency where this method is used.
+         * \brief Checks if a node has a problem that nothing it waits for (\ref children) explains.
          *
          * \return false for a healthy node.
          */
-        bool has_unexplained_problem(const std::vector<element_t*>& waited_for) const
+        bool has_unexplained_problem() const
         {
           // a healthy node has no problem
           if (is_no_error())
@@ -356,7 +353,7 @@ namespace mrs_lib
 
           // only waits: unexplained if nothing it waits for explains the wait (a topic or a node with a problem would)
           const auto explains_wait = [](const element_t* child) { return child->type == element_t::type_t::topic || !child->is_no_error(); };
-          return std::none_of(waited_for.begin(), waited_for.end(), explains_wait);
+          return std::none_of(children.begin(), children.end(), explains_wait);
         }
 
         /**
@@ -366,25 +363,19 @@ namespace mrs_lib
          * For a topic, this means that it is a root iff it does not wait for its expected publisher.
          * For a node, it is a root iff it has a problem that nothing it waits for explains.
          *
-         * The elements waited for by this element can optionally be specified, which is used in DFS while the graph
-         * is only being built and the `children` member is thus potentially not yet filled out.
+         * \note Only valid after build_graph().
          *
-         * \note loop_root is filled out in build_graph(), so loop-based root errors are only detected after the graph was built.
-         *
-         * \param waited_for_ptr The elements waited for by this element if `children` is not filled out yet.
-         * \return true iff it is a root error and the graph was built.
+         * \return true iff it is a root error.
          */
-        bool is_error_root(const std::vector<element_t*>* waited_for_ptr = nullptr) const
+        bool is_error_root() const
         {
           // a topic is a root when someone waits for it and its expected publisher is not unhealthy (see element_t::unhealthy_publisher),
           // or when it is in a loop
           if (type == element_t::type_t::topic)
             return !parents.empty() && (!is_only_waiting_for() || loop_root);
 
-          const auto& waited_for = waited_for_ptr == nullptr ? children : *waited_for_ptr;
-
           // a node in a loop of waits, or with a problem that nothing it waits for explains (so a healthy node is never a root)
-          return loop_root || has_unexplained_problem(waited_for);
+          return loop_root || has_unexplained_problem();
         }
 
         /// \brief Resets all member variables used when preparing and building the graph.
@@ -459,18 +450,15 @@ namespace mrs_lib
        *
        * The primary purpose of this method is to fill out the \ref element_t::parents and \ref element_t::children members to build one part of the graph.
        *
-       * The returned vector is the root errors found by this search.
+       * It also marks the members of dependency loops (\ref element_t::loop_root).
        *
-       * \note A loop is only reported for a true back-edge, i.e. reaching an element that is
+       * \note A loop is only marked for a true back-edge, i.e. reaching an element that is
        * still an ancestor on the current DFS path. Reaching an element that was already fully processed via some other, unrelated path - e.g. a
-       * diamond-shaped (reconverging, acyclic) dependency graph - is not a loop and is not reported as one.
+       * diamond-shaped (reconverging, acyclic) dependency graph - is not a loop and is not marked as one.
        *
        * \param from The starting element of the DFS.
-       * \param loop_detected_out If not `nullptr`, it will be set to `true` if a loop was detected during the search, to `false` otherwise.
-       *
-       * \return a vector of roots found during this search.
        */
-      std::vector<const element_t*> DFS(element_t* from, bool* loop_detected_out = nullptr);
+      void DFS(element_t* from);
 
       element_t* add_new_element(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher = std::nullopt);
 
