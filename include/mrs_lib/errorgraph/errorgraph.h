@@ -490,13 +490,12 @@ namespace mrs_lib
        * \brief Add or update an element from a received ROS message.
        *
        * If an element with the same source node already exists, its errors and timestamp
-       * are updated. Otherwise, a new element is created and any dependency edges implied
-       * by the errors are added to the graph.
+       * are updated. Otherwise, a new element is created. The edges implied by the errors
+       * are added when the graph is next queried.
        *
        * \param msg  The received ErrorgraphElement message.
-       * \return  A copy of the added or updated element info.
        */
-      element_info_t add_element_from_msg(const errorgraph_element_msg_t& msg);
+      void add_element_from_msg(const errorgraph_element_msg_t& msg);
     };
 
   } // namespace errorgraph

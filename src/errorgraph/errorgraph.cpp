@@ -255,7 +255,7 @@ namespace mrs_lib
       return element;
     }
 
-    Errorgraph::element_info_t Errorgraph::add_element_from_msg(const errorgraph_element_msg_t& msg)
+    void Errorgraph::add_element_from_msg(const errorgraph_element_msg_t& msg)
     {
       const node_id_t& source_node_id = node_id_t::from_msg(msg.source_node);
       element_t* element = find_node_element_mutable(source_node_id);
@@ -268,10 +268,7 @@ namespace mrs_lib
       for (const auto& error_msg : msg.errors)
         element->errors.emplace_back(error_msg);
 
-      element->update_not_reporting(clock_->now());
       graph_up_to_date_ = false;
-
-      return element->to_info();
     }
 
     Errorgraph::element_info_t Errorgraph::element_t::to_info() const
