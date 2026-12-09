@@ -103,8 +103,7 @@ namespace mrs_lib
         }
 
         /// \brief Construct from a ROS message.
-        error_t(const errorgraph_error_msg_t& msg)
-          : type(msg.type)
+        error_t(const errorgraph_error_msg_t& msg) : type(msg.type)
         {
           switch (msg.type)
           {
@@ -173,12 +172,12 @@ namespace mrs_lib
        */
       struct topic_info_t
       {
-        std::string topic_name;       ///< Topic name.
-        node_id_t source_node;        ///< The node waiting for the topic, in the roots (one entry per waiting node);
-                                      ///< empty from find_element().
+        std::string topic_name;                      ///< Topic name.
+        node_id_t source_node;                       ///< The node waiting for the topic, in the roots (one entry per waiting node);
+                                                     ///< empty from find_element().
         std::optional<node_id_t> expected_publisher; ///< The node expected to publish the topic, empty if unknown.
-        rclcpp::Time stamp;           ///< The waiting node's last report time in the roots; zero otherwise.
-        bool not_reporting;           ///< Whether the waiting node has stopped reporting, in the roots; false otherwise.
+        rclcpp::Time stamp;                          ///< The waiting node's last report time in the roots; zero otherwise.
+        bool not_reporting;                          ///< Whether the waiting node has stopped reporting, in the roots; false otherwise.
 
         /// \brief Convert to a ROS message.
         errorgraph_element_msg_t to_msg() const;
@@ -213,8 +212,8 @@ namespace mrs_lib
         size_t element_id; ///< Unique ID of this element within the graph.
         type_t type;       ///< Whether this is a node or topic element.
 
-        std::string topic_name;       ///< Topic name (only meaningful if type == topic).
-        node_id_t source_node;        ///< Source node ID (only meaningful if type == node).
+        std::string topic_name;                      ///< Topic name (only meaningful if type == topic).
+        node_id_t source_node;                       ///< Source node ID (only meaningful if type == node).
         std::optional<node_id_t> expected_publisher; ///< Expected publisher of the topic, empty if unknown (only meaningful if type == topic).
         /**
          * \brief The expected publisher's element if it exists and is not healthy.
@@ -311,7 +310,8 @@ namespace mrs_lib
          * \brief Checks if a node has a problem that nothing in \p waited_for explains.
          *
          * \param node  The node to check.
-         * \param waited_for  The list of elements that could explain the problem. Should be obtained with find_elements_waited_for(), passed as an extra parameter for efficiency where this method is used.
+         * \param waited_for  The list of elements that could explain the problem. Should be obtained with find_elements_waited_for(), passed as an extra
+         * parameter for efficiency where this method is used.
          *
          * \return false for a healthy node.
          */
@@ -401,18 +401,17 @@ namespace mrs_lib
 
       element_t* find_node_element_mutable(const node_id_t& node_id);
 
-      /// \brief Find the topic element of the given topic and expected publisher (a topic has one element per expected
-      /// publisher, so that each node waiting for it is linked to the publisher it expects).
-
       /**
-       * \brief Returns the element corresponding to a topic and optionally matching the expected publisher of that topic.
+       * \brief Returns the element of a topic with exactly this expected publisher.
        *
-       * \param topic_name Name of the topic to which the error element should correspond.
-       * \param expected_publisher If specified, the element must also match the expected publisher. Ignored otherwise.
+       * A topic has a separate element for each expected publisher, an unknown one included.
+       *
+       * \param topic_name Name of the topic.
+       * \param expected_publisher Expected publisher of the topic, empty if unknown.
        *
        * \return a raw (non-owning) pointer to the element if found, nullptr otherwise.
        */
-      element_t* find_topic_element_mutable(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher = std::nullopt);
+      element_t* find_topic_element_mutable(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher);
 
       void prepare_graph();
 
