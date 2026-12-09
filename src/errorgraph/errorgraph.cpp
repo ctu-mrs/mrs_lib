@@ -1,74 +1,35 @@
 #include <mrs_lib/errorgraph/errorgraph.h>
 #include <rclcpp/clock.hpp>
 #include <algorithm>
+#include <unordered_set>
 
 namespace mrs_lib
 {
   namespace errorgraph
   {
 
-    void Errorgraph::DFS(element_t* from)
-    {
-      // A helper struct for traversing an error graph potentially containing loops, allowing loop detection and reconstruction.
-      struct frame_t
-      {
-        element_t* elem;
-        // index of the next element from `elem->children` to be processed by the DFS
-        size_t next_idx = 0;
-      };
-      std::vector<frame_t> stack;
-
-      const auto push_frame = [&](element_t* elem) {
-        elem->visited = true;
-        elem->on_stack = true;
-
-        stack.push_back(frame_t{elem, 0});
-      };
-
-      push_frame(from);
-
-      while (!stack.empty())
-      {
-        auto& frame = stack.back();
-        if (frame.next_idx < frame.elem->children.size())
-        {
-          element_t* const el = frame.elem->children.at(frame.next_idx++);
-
-          if (el->on_stack)
-          {
-            // el is an ancestor on the current path -- a genuine back-edge, i.e. a real loop.
-            // everything from el's frame to the top of the stack is exactly the cycle's
-            // membership (el -> ... -> frame.elem -> el), so mark all of it, not just el
-            const auto cycle_start = std::find_if(stack.begin(), stack.end(), [el](const frame_t& f) { return f.elem == el; });
-            for (auto it = cycle_start; it != stack.end(); ++it)
-              it->elem->loop_root = true;
-          } else if (!el->visited)
-          {
-            push_frame(el);
-          }
-          // else: el was already fully processed via some other, unrelated path (e.g. a diamond-
-          // shaped dependency graph) -- that's reconvergence, not a cycle, so skip it
-        } else
-        {
-          frame.elem->on_stack = false;
-          stack.pop_back();
-        }
-      }
-    }
-
     void Errorgraph::build_graph()
     {
-      // first, make sure that the elements are connected as the graph
-      // and all helper member variables are reset
       prepare_graph();
-      auto last_unvisited = std::begin(elements_);
-      while (last_unvisited != std::end(elements_))
+      for (const auto& el_ptr : elements_)
+        el_ptr->loop_root = el_ptr->waits_for_itself();
+    }
+
+    bool Errorgraph::element_t::waits_for_itself() const
+    {
+      // search the elements it waits for, directly or not, for itself
+      std::vector<const element_t*> to_visit(children.begin(), children.end());
+      std::unordered_set<const element_t*> visited;
+      while (!to_visit.empty())
       {
-        const auto elem = last_unvisited->get();
-        if (!elem->visited)
-          DFS(elem);
-        last_unvisited++;
+        const element_t* const el = to_visit.back();
+        to_visit.pop_back();
+        if (el == this)
+          return true;
+        if (visited.insert(el).second)
+          to_visit.insert(to_visit.end(), el->children.begin(), el->children.end());
       }
+      return false;
     }
 
     Errorgraph::graph_t Errorgraph::get_graph()

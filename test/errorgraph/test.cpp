@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <rclcpp/rclcpp.hpp>
+#include <set>
 
 #include <mrs_lib/errorgraph/errorgraph.h>
 
@@ -593,8 +594,7 @@ TEST_F(ErrorgraphTest, get_graph_roots_waiting_for_topic_multiple_dependents_all
 TEST_F(ErrorgraphTest, get_graph_roots_three_element_loop)
 {
   // Create circular dependency: node1 -> node2 -> node3 -> node1, none has a genuine error.
-  // Every member of the loop is a root: the cycle-membership marking goes from the back-edge's ancestor to the top of
-  // the DFS stack.
+  // Every member of the loop is a root.
   auto msg1 = create_element_msg("node1", "comp1", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node2.comp2"}});
   auto msg2 = create_element_msg("node2", "comp2", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node3.comp3"}});
   auto msg3 = create_element_msg("node3", "comp3", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node1.comp1"}});
@@ -626,13 +626,89 @@ TEST_F(ErrorgraphTest, get_graph_roots_three_element_loop)
 
 //}
 
+/* TEST: get_graph() roots on a loop with a shortcut //{ */
+
+TEST_F(ErrorgraphTest, get_graph_roots_loop_with_shortcut)
+{
+  // a -> b -> c -> a, and a also waits for c directly. a is added first and lists c before b, so a search from a
+  // finishes c before it gets to b; b must still be found in the loop.
+  graph_->add_element_from_msg(
+      create_element_msg("a", "main", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "c.main"}, {errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "b.main"}}));
+  graph_->add_element_from_msg(create_element_msg("b", "main", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "c.main"}}));
+  graph_->add_element_from_msg(create_element_msg("c", "main", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "a.main"}}));
+
+  const auto roots = graph_->get_graph().error_roots;
+  std::set<std::string> nodes;
+  for (const auto& root : roots)
+    nodes.insert(std::get<Errorgraph::node_info_t>(root).source_node.node);
+  EXPECT_EQ(roots.size(), 3);
+  EXPECT_EQ(nodes, (std::set<std::string>{"a", "b", "c"}));
+}
+
+//}
+
+/* TEST: get_graph() roots of a node waiting for itself //{ */
+
+TEST_F(ErrorgraphTest, get_graph_roots_self_wait)
+{
+  graph_->add_element_from_msg(create_element_msg("a", "main", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "a.main"}}));
+
+  const auto roots = graph_->get_graph().error_roots;
+  ASSERT_EQ(roots.size(), 1);
+  EXPECT_EQ(std::get<Errorgraph::node_info_t>(roots[0]).source_node.node, "a");
+}
+
+//}
+
+/* TEST: get_graph() roots on a loop through a topic //{ */
+
+TEST_F(ErrorgraphTest, get_graph_roots_loop_through_topic)
+{
+  // waiter -> /t (expected from publisher) -> publisher -> waiter: all three are roots, /t attributed to waiter
+  graph_->add_element_from_msg(create_waiting_for_topic_msg("waiter", "main", "/t", "publisher", "main"));
+  graph_->add_element_from_msg(create_element_msg("publisher", "main", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "waiter.main"}}));
+
+  const auto error_roots = graph_->get_graph().error_roots;
+  std::set<std::string> roots;
+  for (const auto& root : error_roots)
+  {
+    if (const auto* topic = std::get_if<Errorgraph::topic_info_t>(&root))
+      roots.insert(topic->topic_name + " from " + topic->source_node.node);
+    else
+      roots.insert(std::get<Errorgraph::node_info_t>(root).source_node.node);
+  }
+  EXPECT_EQ(error_roots.size(), 3);
+  EXPECT_EQ(roots, (std::set<std::string>{"waiter", "publisher", "/t from waiter"}));
+}
+
+//}
+
+/* TEST: get_graph() roots with a node waiting for a loop //{ */
+
+TEST_F(ErrorgraphTest, get_graph_roots_waiting_for_a_loop)
+{
+  // d -> a, a -> b -> a: d is not in the loop, a explains its wait
+  graph_->add_element_from_msg(create_element_msg("d", "main", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "a.main"}}));
+  graph_->add_element_from_msg(create_element_msg("a", "main", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "b.main"}}));
+  graph_->add_element_from_msg(create_element_msg("b", "main", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "a.main"}}));
+
+  const auto roots = graph_->get_graph().error_roots;
+  std::set<std::string> nodes;
+  for (const auto& root : roots)
+    nodes.insert(std::get<Errorgraph::node_info_t>(root).source_node.node);
+  EXPECT_EQ(roots.size(), 2);
+  EXPECT_EQ(nodes, (std::set<std::string>{"a", "b"}));
+}
+
+//}
+
 /* TEST: get_graph() roots does not mistake a diamond (reconverging, acyclic) graph for a loop //{ */
 
 TEST_F(ErrorgraphTest, get_graph_roots_diamond_is_not_a_loop)
 {
   // node4 waits for node2 and node3; node2 and node3 both wait for node1; node1 has a genuine
   // error. This is a DAG (diamond shape), not a cycle: node1 is reached twice via two different
-  // paths, which must not be mistaken for a back-edge to an ancestor on the current path.
+  // paths, which must not be mistaken for a loop.
   auto msg1 = create_element_msg("node1", "comp1", {{errorgraph_error_msg_t::TYPE_GENERAL, "ROOT_ERROR"}});
   auto msg2 = create_element_msg("node2", "comp2", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node1.comp1"}});
   auto msg3 = create_element_msg("node3", "comp3", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE, "node1.comp1"}});
@@ -648,7 +724,6 @@ TEST_F(ErrorgraphTest, get_graph_roots_diamond_is_not_a_loop)
   msg4.errors.push_back(w2);
   msg4.errors.push_back(w3);
 
-  // node4 first, so that the search starts from it and reaches node1 twice
   graph_->add_element_from_msg(msg4);
   graph_->add_element_from_msg(msg2);
   graph_->add_element_from_msg(msg3);
@@ -704,6 +779,18 @@ TEST_F(ErrorgraphTest, graph_rebuilds_after_updates)
 
   auto roots2 = graph_->get_graph().error_roots;
   EXPECT_TRUE(roots2.empty());
+}
+
+//}
+
+/* TEST: get_graph() lists a missing topic once per waiting node in every query //{ */
+
+TEST_F(ErrorgraphTest, get_graph_repeated_query_gives_same_roots)
+{
+  graph_->add_element_from_msg(create_element_msg("waiting_node", "component", {{errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC, "/t"}}));
+
+  EXPECT_EQ(graph_->get_graph().error_roots.size(), 1);
+  EXPECT_EQ(graph_->get_graph().error_roots.size(), 1);
 }
 
 //}
