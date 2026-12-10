@@ -77,13 +77,14 @@ namespace mrs_lib
       {
         if (error_wrapper.id.has_value() && error_wrapper.id.value() == id)
         {
-          error_wrapper.msg.type = description;
+          error_wrapper.msg.description = description;
           error_wrapper.msg.stamp = now;
           return;
         }
       }
       mrs_msgs::msg::ErrorgraphError msg;
-      msg.type = description;
+      msg.type = mrs_msgs::msg::ErrorgraphError::TYPE_GENERAL;
+      msg.description = description;
       msg.stamp = now;
       errors_.push_back({id, std::move(msg)});
     }
@@ -93,27 +94,9 @@ namespace mrs_lib
       const auto now = clock_->now();
       std::scoped_lock lck(errors_mtx_);
       mrs_msgs::msg::ErrorgraphError msg;
-      msg.type = description;
+      msg.type = mrs_msgs::msg::ErrorgraphError::TYPE_GENERAL;
+      msg.description = description;
       msg.stamp = now;
-      errors_.push_back({std::nullopt, std::move(msg)});
-    }
-
-    void ErrorPublisher::addWaitingForTopicError(const std::string& topic_name)
-    {
-      const auto now = clock_->now();
-      std::scoped_lock lck(errors_mtx_);
-      for (auto& error_wrapper : errors_)
-      {
-        if (error_wrapper.msg.type == mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC && error_wrapper.msg.waited_for_topic == topic_name)
-        {
-          error_wrapper.msg.stamp = now;
-          return;
-        }
-      }
-      mrs_msgs::msg::ErrorgraphError msg;
-      msg.type = mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC;
-      msg.stamp = now;
-      msg.waited_for_topic = topic_name;
       errors_.push_back({std::nullopt, std::move(msg)});
     }
 
@@ -133,8 +116,8 @@ namespace mrs_lib
       msg.type = mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC;
       msg.stamp = now;
       msg.waited_for_topic = topic_name;
-      msg.waited_for_node.node = expected_publisher.node;
-      msg.waited_for_node.component = expected_publisher.component;
+      msg.expected_publisher.node = expected_publisher.node;
+      msg.expected_publisher.component = expected_publisher.component;
       errors_.push_back({std::nullopt, std::move(msg)});
     }
 
