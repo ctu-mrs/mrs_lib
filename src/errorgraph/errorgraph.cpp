@@ -11,7 +11,7 @@ namespace mrs_lib
     {
       // first, make sure that the elements are connected as the graph
       prepare_graph();
-      const auto elem = find_element_mutable(node_id);
+      const auto elem = find_node_element_mutable(node_id);
       if (elem == nullptr)
         return {};
 
@@ -19,7 +19,10 @@ namespace mrs_lib
       std::vector<element_info_t> roots;
       roots.reserve(raw_roots.size());
       for (const auto* el : raw_roots)
-        roots.push_back(el->to_info());
+      {
+        const auto infos = el->to_root_infos();
+        roots.insert(std::end(roots), std::begin(infos), std::end(infos));
+      }
       return roots;
     }
 
@@ -28,32 +31,31 @@ namespace mrs_lib
       std::vector<const element_t*> roots;
       bool loop_detected = false;
 
-      // one stack frame per element currently on the DFS path, together with the elements it
-      // waits for and how far through that list we've gotten; this lets us tell "on the current
-      // path" (on_stack) apart from "fully processed via some other path" (visited && !on_stack),
-      // which a plain visited/unvisited flag cannot distinguish
+      // A helper struct for traversing an error graph potentially containing loops, allowing loop detection and reconstruction.
       struct frame_t
       {
         element_t* elem;
+        // elements waited-for by this element
         std::vector<element_t*> prevs;
+        // index of the next element from `prevs` to be processed by the DFS
         size_t next_idx = 0;
       };
       std::vector<frame_t> stack;
 
-      const auto push_frame = [&](element_t* elem) {
+      const auto push_frame = [&](element_t* elem)
+      {
         elem->visited = true;
         elem->on_stack = true;
 
-        // an element is a root if it doesn't depend on anything else, or if it carries a genuine
-        // error of its own even while also waiting for something else (that error would otherwise
-        // be silently skipped as the DFS walks past it toward its dependency); every member of a
-        // genuine dependency loop is also added as a root below (and marked via \ref
-        // element_t::loop_root), so that a pure wait-cycle with no genuine error anywhere in it
-        // doesn't vanish from the output either
-        if (!elem->is_only_waiting_for())
+        // pre-find the elements this one is waiting for, if any, to be used in this function
+        const auto waited_for = find_elements_waited_for(*elem);
+
+        // Dependency loop-based root errors are handled below, this only checks other root error causes.
+        const bool is_root = elem->is_error_root(&waited_for);
+        if (is_root)
           roots.push_back(elem);
 
-        stack.push_back(frame_t{elem, find_elements_waited_for(*elem), 0});
+        stack.push_back(frame_t{elem, waited_for, 0});
       };
 
       push_frame(from);
@@ -63,7 +65,7 @@ namespace mrs_lib
         auto& frame = stack.back();
         if (frame.next_idx < frame.prevs.size())
         {
-          element_t* const el = frame.prevs[frame.next_idx++];
+          element_t* const el = frame.prevs.at(frame.next_idx++);
 
           // create the both-sided connection
           el->parents.push_back(frame.elem);
@@ -124,10 +126,67 @@ namespace mrs_lib
       std::vector<element_info_t> roots;
       for (const auto& el_ptr : elements_)
       {
-        if ((!el_ptr->is_only_waiting_for() || el_ptr->loop_root) && (!el_ptr->is_no_error() || !el_ptr->parents.empty()))
-          roots.push_back(el_ptr->to_info());
+        if (el_ptr->is_error_root())
+        {
+          const auto infos = el_ptr->to_root_infos();
+          roots.insert(std::end(roots), std::begin(infos), std::end(infos));
+        }
       }
       return roots;
+    }
+
+    Errorgraph::graph_t Errorgraph::get_graph()
+    {
+      build_graph();
+      graph_t graph;
+      graph.stamp = now_;
+      graph.elements.reserve(elements_.size());
+      for (const auto& el_ptr : elements_)
+      {
+        graph_element_t element{el_ptr->element_id, el_ptr->to_info(), {}, el_ptr->is_error_root()};
+        for (const auto* child : el_ptr->children)
+          element.waiting_for.push_back(child->element_id);
+        if (element.error_root)
+        {
+          const auto infos = el_ptr->to_root_infos();
+          graph.error_roots.insert(std::end(graph.error_roots), std::begin(infos), std::end(infos));
+        }
+        graph.elements.push_back(std::move(element));
+      }
+      return graph;
+    }
+
+    mrs_msgs::msg::Errorgraph Errorgraph::graph_t::to_msg() const
+    {
+      using graph_element_msg_t = mrs_msgs::msg::ErrorgraphGraphElement;
+      mrs_msgs::msg::Errorgraph ret;
+      ret.stamp = stamp;
+      ret.elements.reserve(elements.size());
+      for (const auto& element : elements)
+      {
+        graph_element_msg_t msg;
+        msg.id = element.id;
+        if (const auto* node = std::get_if<node_info_t>(&element.info))
+        {
+          msg.type = graph_element_msg_t::TYPE_NODE;
+          msg.source_node = node->source_node.to_msg();
+          msg.stamp = node->stamp;
+          msg.not_reporting = node->not_reporting;
+          for (const auto& error : node->errors)
+            msg.errors.push_back(error.to_msg());
+        } else
+        {
+          const auto& topic = std::get<topic_info_t>(element.info);
+          msg.type = graph_element_msg_t::TYPE_TOPIC;
+          msg.topic_name = topic.topic_name;
+          if (topic.expected_publisher.has_value())
+            msg.expected_publisher = topic.expected_publisher->to_msg();
+        }
+        msg.waiting_for.assign(element.waiting_for.begin(), element.waiting_for.end());
+        msg.error_root = element.error_root;
+        ret.elements.push_back(std::move(msg));
+      }
+      return ret;
     }
 
     std::vector<Errorgraph::element_info_t> Errorgraph::find_roots()
@@ -137,7 +196,10 @@ namespace mrs_lib
       for (const auto& el_ptr : elements_)
       {
         if (!el_ptr->is_only_waiting_for() || el_ptr->loop_root)
-          roots.push_back(el_ptr->to_info());
+        {
+          const auto infos = el_ptr->to_root_infos();
+          roots.insert(std::end(roots), std::begin(infos), std::end(infos));
+        }
       }
       return roots;
     }
@@ -159,39 +221,45 @@ namespace mrs_lib
     {
       std::vector<element_t*> waited_for_elements;
 
-      const auto waited_for_node_ids = by_element.waited_for_nodes();
-      for (const auto& node_id_ptr : waited_for_node_ids)
-      {
-        element_t* const previous_el = find_element_mutable(*node_id_ptr);
-        // if the element was found, add it to the list
-        if (previous_el != nullptr)
-          waited_for_elements.push_back(previous_el);
-      }
+      // each element once, even if a message lists the same wait twice; an element that was not found is skipped
+      const auto add = [&waited_for_elements](element_t* const el) {
+        if (el != nullptr && std::find(waited_for_elements.begin(), waited_for_elements.end(), el) == waited_for_elements.end())
+          waited_for_elements.push_back(el);
+      };
 
-      const auto waited_for_topic_names = by_element.waited_for_topics();
-      for (const auto& topic_name_ptr : waited_for_topic_names)
+      // a topic is waiting for its expected publisher only if that publisher is not healthy, see element_t::unhealthy_publisher
+      add(by_element.unhealthy_publisher);
+
+      for (const auto& node_id_ptr : by_element.waited_for_nodes())
+        add(find_node_element_mutable(*node_id_ptr));
+
+      for (const auto& error : by_element.errors)
       {
-        element_t* const previous_el = find_element_mutable(*topic_name_ptr);
-        // if the element was found, add it to the list
-        if (previous_el != nullptr)
-          waited_for_elements.push_back(previous_el);
+        if (error.is_waiting_for_topic())
+          add(find_topic_element_mutable(error.waited_for_topic.value(), error.expected_publisher));
       }
 
       return waited_for_elements;
     }
 
-    Errorgraph::element_t* Errorgraph::find_element_mutable(const std::string& topic_name)
+    Errorgraph::element_t* Errorgraph::find_topic_element_mutable(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher)
     {
-      const auto elem_it = std::ranges::find(elements_, topic_name, [](const auto& el_ptr) { return el_ptr->topic_name; });
+      const auto elem_it = std::ranges::find_if(elements_, [&topic_name, &expected_publisher](const auto& el_ptr) {
+        return el_ptr->type == element_t::type_t::topic && el_ptr->topic_name == topic_name && el_ptr->expected_publisher == expected_publisher;
+      });
       if (elem_it == std::end(elements_))
         return nullptr;
       else
         return elem_it->get();
     }
 
-    Errorgraph::element_t* Errorgraph::find_element_mutable(const node_id_t& node_id)
+    Errorgraph::element_t* Errorgraph::find_node_element_mutable(const node_id_t& node_id)
     {
-      const auto elem_it = std::ranges::find(elements_, node_id, [](const auto& el_ptr) { return el_ptr->source_node; });
+      // only match node elements
+      const auto elem_it = std::ranges::find_if(elements_, [&node_id](const auto& el_ptr)
+          {
+            return el_ptr->type == element_t::type_t::node && el_ptr->source_node == node_id;
+          });
       if (elem_it == std::end(elements_))
         return nullptr;
       else
@@ -200,22 +268,32 @@ namespace mrs_lib
 
     std::optional<Errorgraph::element_info_t> Errorgraph::find_element(const std::string& topic_name)
     {
-      const auto* elem = find_element_mutable(topic_name);
-      if (elem == nullptr)
+      // any element of the topic, whatever its expected publisher
+      const auto elem_it = std::ranges::find_if(
+          elements_, [&topic_name](const auto& el_ptr) { return el_ptr->type == element_t::type_t::topic && el_ptr->topic_name == topic_name; });
+      if (elem_it == std::end(elements_))
         return std::nullopt;
+      auto* elem = elem_it->get();
+      elem->update_not_reporting(clock_->now());
       return elem->to_info();
     }
 
     std::optional<Errorgraph::element_info_t> Errorgraph::find_element(const node_id_t& node_id)
     {
-      const auto* elem = find_element_mutable(node_id);
+      auto* elem = find_node_element_mutable(node_id);
       if (elem == nullptr)
         return std::nullopt;
+      elem->update_not_reporting(clock_->now());
       return elem->to_info();
     }
 
     void Errorgraph::prepare_graph()
     {
+      // reset the graph first
+      graph_up_to_date_ = false;
+      for (const auto& el_ptr : elements_)
+        el_ptr->reset_graph_helpers();
+
       // use this old-school iteration to not iterate
       // over new elements that may possibly be created
       // within the loop
@@ -223,44 +301,55 @@ namespace mrs_lib
       for (int it = 0; it < n_elements; it++)
       {
         element_t* const el_ptr = elements_.at(it).get();
-        el_ptr->children.clear();
-        el_ptr->parents.clear();
-        el_ptr->visited = false;
-        el_ptr->on_stack = false;
-        el_ptr->loop_root = false;
 
         // initialize all nodes this node is waiting for if they do not exist
         for (const auto& node_id_ptr : el_ptr->waited_for_nodes())
         {
-          const element_t* previous_el = find_element_mutable(*node_id_ptr);
+          const element_t* previous_el = find_node_element_mutable(*node_id_ptr);
           // if the element was not found, it may have not reported yet, initialize it
           if (previous_el == nullptr)
             add_new_element(*node_id_ptr);
         }
 
-        // initialize all topics this node is waiting for if they do not exist
+        // initialize all topics this node is waiting for if they do not exist, one per topic and expected publisher
         for (const auto& error : el_ptr->errors)
         {
           if (!error.is_waiting_for_topic())
             continue;
           const auto& topic_name = error.waited_for_topic.value();
-          const element_t* previous_el = find_element_mutable(topic_name);
-
-          {
-            if (previous_el == nullptr)
-            {
-              const node_id_t expected_node = error.waited_for_node.value_or(node_id_t{});
-              add_new_element(topic_name, expected_node);
-            }
-          }
+          element_t* topic_el = find_topic_element_mutable(topic_name, error.expected_publisher);
+          if (topic_el == nullptr)
+            topic_el = add_new_element(topic_name, error.expected_publisher);
+          topic_el->waited_for = true;
         }
       }
-      graph_up_to_date_ = false;
+
+      // remove topics nobody waits for any more, e.g. after a node got the topic or now expects it from another publisher
+      // (a topic has one element per expected publisher, see find_topic_element_mutable()); nothing points to them, the
+      // graph links were cleared above
+      std::erase_if(elements_, [](const auto& el_ptr) { return el_ptr->type == element_t::type_t::topic && !el_ptr->waited_for; });
+
+      // evaluate all elements at one time, so that a node cannot stop reporting in the middle of a query
+      now_ = clock_->now();
+      for (const auto& el_ptr : elements_)
+        el_ptr->update_not_reporting(now_);
+
+      // link each topic that someone waits for to its expected publisher if the publisher is not healthy; if the
+      // publisher is healthy, unknown or not in the graph, it isn't the cause of the missing topic, so the topic itself
+      // stays the root
+      for (const auto& el_ptr : elements_)
+      {
+        if (el_ptr->type != element_t::type_t::topic || !el_ptr->expected_publisher.has_value())
+          continue;
+        element_t* const publisher_el = find_node_element_mutable(el_ptr->expected_publisher.value());
+        if (publisher_el != nullptr && !publisher_el->is_no_error())
+          el_ptr->unhealthy_publisher = publisher_el;
+      }
     }
 
-    Errorgraph::element_t* Errorgraph::add_new_element(const std::string& topic_name, const node_id_t& node_id)
+    Errorgraph::element_t* Errorgraph::add_new_element(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher)
     {
-      auto new_element_ptr = std::make_unique<element_t>(last_element_id++, topic_name, node_id, clock_);
+      auto new_element_ptr = std::make_unique<element_t>(last_element_id++, topic_name, expected_publisher, clock_);
       element_t* element = new_element_ptr.get();
       elements_.push_back(std::move(new_element_ptr));
       return element;
@@ -277,7 +366,7 @@ namespace mrs_lib
     Errorgraph::element_info_t Errorgraph::add_element_from_msg(const errorgraph_element_msg_t& msg)
     {
       const node_id_t& source_node_id = node_id_t::from_msg(msg.source_node);
-      element_t* element = find_element_mutable(source_node_id);
+      element_t* element = find_node_element_mutable(source_node_id);
       // if this element doesn't exist yet, construct it
       if (element == nullptr)
         element = add_new_element(source_node_id);
@@ -287,16 +376,31 @@ namespace mrs_lib
       for (const auto& error_msg : msg.errors)
         element->errors.emplace_back(error_msg);
 
+      element->update_not_reporting(clock_->now());
       graph_up_to_date_ = false;
+
       return element->to_info();
     }
 
     Errorgraph::element_info_t Errorgraph::element_t::to_info() const
     {
       if (type == type_t::topic)
-        return topic_info_t{topic_name, source_node, stamp, is_not_reporting()};
+        return topic_info_t{topic_name, node_id_t{}, expected_publisher, stamp, false};
       else
         return node_info_t{source_node, errors, stamp, is_not_reporting()};
+    }
+
+    std::vector<Errorgraph::element_info_t> Errorgraph::element_t::to_root_infos() const
+    {
+      if (type != type_t::topic)
+        return {to_info()};
+
+      // a topic never reports by itself; attribute it to each node waiting for it
+      std::vector<element_info_t> ret;
+      ret.reserve(parents.size());
+      for (const auto* parent : parents)
+        ret.push_back(topic_info_t{topic_name, parent->source_node, expected_publisher, parent->stamp, parent->is_not_reporting()});
+      return ret;
     }
 
     errorgraph_element_msg_t Errorgraph::node_info_t::to_msg() const
@@ -319,7 +423,7 @@ namespace mrs_lib
       topic_error.stamp = stamp;
       topic_error.type = mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC;
       topic_error.waited_for_topic = topic_name;
-      topic_error.waited_for_node = source_node.to_msg();
+      topic_error.expected_publisher = expected_publisher.value_or(node_id_t{}).to_msg();
       ret.errors.push_back(topic_error);
       return ret;
     }
@@ -356,12 +460,15 @@ namespace mrs_lib
             os << "not reporting";
           else
             os << "age: " << (now - element->stamp).seconds() << "s";
+        } else if (element->expected_publisher.has_value())
+        {
+          os << "expected from " << element->expected_publisher.value();
         }
         for (const auto& error : element->errors)
         {
-          if (error.is_waiting_for() || error.is_no_error())
+          if (error.is_waiting_for())
             continue;
-          os << "<BR/>" << error.type;
+          os << "<BR/>" << error.description;
         }
         os << ">";
 

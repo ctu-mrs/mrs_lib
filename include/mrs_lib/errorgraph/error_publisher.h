@@ -1,11 +1,15 @@
 #pragma once
 
+#include <memory>
+#include <optional>
+#include <string>
 #include <type_traits>
+#include <vector>
 
 #include <rclcpp/rclcpp.hpp>
 
 #include <mrs_lib/errorgraph/node_id.h>
-#include <mrs_msgs/msg/errorgraph_element.hpp>
+#include <mrs_msgs/msg/errorgraph_element_array.hpp>
 #include <mrs_lib/timer_handler.h>
 
 namespace mrs_lib
@@ -18,6 +22,12 @@ namespace mrs_lib
      * Report errors preventing your node from functioning properly using the respective methods.
      * These are aggregated and periodically published by this class. After publishing, the list
      * of errors is cleared, so take care when setting the `publish_period`.
+     *
+     * Parts of a node that should appear as their own components in the Errorgraph (e.g. the estimators of
+     * a manager or the plugin of a HW API) get their own ErrorPublisher from createComponent(). All
+     * ErrorPublishers created this way share the publisher and the timer of the one they were created from:
+     * each period, one mrs_msgs::msg::ErrorgraphElementArray is published on `~/errors`, with one element
+     * per component (also when the component has no errors).
      */
     class ErrorPublisher
     {
@@ -34,6 +44,14 @@ namespace mrs_lib
         mrs_msgs::msg::ErrorgraphError msg;
       };
 
+      struct component_t
+      {
+        std::string name;
+        std::vector<error_wrapper_t> errors;
+      };
+
+      struct shared_t;
+
     public:
       /*!
        * \brief The main constructor.
@@ -48,7 +66,30 @@ namespace mrs_lib
                      const rclcpp::Rate& publish_period = rclcpp::Rate(1.0));
 
       /*!
-       * \brief Publishes all aggregated errors and calls rclcpp::shutdown().
+       * \brief Removes this component: it is not published anymore.
+       * The publisher and the timer are destroyed with the last ErrorPublisher sharing them.
+       */
+      ~ErrorPublisher();
+
+      ErrorPublisher(const ErrorPublisher&) = delete;
+      ErrorPublisher& operator=(const ErrorPublisher&) = delete;
+      ErrorPublisher(ErrorPublisher&&) = delete;
+      ErrorPublisher& operator=(ErrorPublisher&&) = delete;
+
+      /*!
+       * \brief Creates an ErrorPublisher for another component of the same node.
+       * It shares the publisher and the timer of this one, its errors are published in the same
+       * mrs_msgs::msg::ErrorgraphElementArray, as an element with `component_name` and the node name of this one.
+       * Components with the same name are published as one element. The returned ErrorPublisher can outlive this one.
+       *
+       * \param component_name   Name of the component used for filling out the node_id in the published error messages.
+       *
+       * \return The ErrorPublisher of the new component.
+       */
+      std::unique_ptr<ErrorPublisher> createComponent(const std::string& component_name);
+
+      /*!
+       * \brief Publishes all aggregated errors (of all components sharing the publisher) and calls rclcpp::shutdown().
        *
        * \note To make sure that the published messages are propagated through ROS to any subscribers,
        * the method waits 1s after publishing before calling rclcpp::shutdown().
@@ -103,41 +144,19 @@ namespace mrs_lib
 
       /*!
        * \brief Add a special error type `waiting_for_topic`.
-       * You should prioritize using the addWaitingForNodeError() method if you know the node that should publish
-       * this topic to provide better information to the Errorgraph. Use this method if the node publishing
-       * the topic is unknown or can change.
+       * If the expected publisher of the topic is known, use the `expected_publisher` parameter to provide better information to the Errorgraph.
        *
        * \param topic_name       Full name of the topic that is being waited for.
+       * \param expected_publisher  Identifier of the node and component that is expected to publish this topic. If unknown, leave unspecified.
        */
-      void addWaitingForTopicError(const std::string& topic_name);
-
-      /*!
-       * \brief Add a special error type `waiting_for_topic`.
-       * If the expected publisher of the topic is known, use this method to provide better information to the Errorgraph. If the expected publisher is unknown
-       * or can change, use the overload without the `expected_publisher` parameter instead.
-       *
-       * \param topic_name       Full name of the topic that is being waited for.
-       * \param expected_publisher  Identifier of the node and component that is expected to publish this topic.
-       */
-      void addWaitingForTopicError(const std::string& topic_name, const node_id_t& expected_publisher);
+      void addWaitingForTopicError(const std::string& topic_name, const node_id_t& expected_publisher = {});
 
 
     private:
-      rclcpp::Node::SharedPtr node_;
-      rclcpp::Clock::SharedPtr clock_;
-      std::string node_name_;
-      std::string component_name_;
+      ErrorPublisher(const std::shared_ptr<shared_t>& shared, const std::string& component_name);
 
-      std::mutex errors_mtx_;
-      std::vector<error_wrapper_t> errors_;
-
-      rclcpp::CallbackGroup::SharedPtr cbkgrp_timers_;
-
-      rclcpp::Publisher<mrs_msgs::msg::ErrorgraphElement>::SharedPtr publisher_;
-
-      std::unique_ptr<mrs_lib::MRSTimer> timer_publisher_;
-
-      void publishErrors();
+      std::shared_ptr<shared_t> shared_;
+      std::shared_ptr<component_t> component_;
     };
 
   } // namespace errorgraph
