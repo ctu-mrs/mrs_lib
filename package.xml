@@ -20,6 +20,8 @@
   <depend>std_msgs</depend>
   <depend>mrs_msgs</depend>
   <depend>launch_ros</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <depend>rclcpp_components</depend>
   <depend>geometry_msgs</depend>
   <depend>tf2_geometry_msgs</depend>
   <depend>tf2_eigen</depend>
