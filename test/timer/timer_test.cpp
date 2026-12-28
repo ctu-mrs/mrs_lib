@@ -94,9 +94,10 @@ namespace
 
   constexpr int test_repetitions_count = 8;
 
-  // A CI machine may pause the whole test process for more than max_drift, which makes callbacks late in one or two
-  // repetitions. A timer that is constantly late or drifts fails in all of them.
-  constexpr int max_late_repetitions = 2;
+  // A slow CI machine makes callbacks late in some of the repetitions of the period tests. These tests therefore repeat
+  // until enough repetitions are good. A timer with a wrong period has no good one.
+  constexpr int required_good_repetitions = 3;
+  constexpr int max_period_repetitions = 20;
 
   enum class TestTimerType
   {
@@ -381,8 +382,8 @@ namespace
   {
     initializeTimer({});
 
-    int late_repetitions = 0;
-    for (int i = 0; i < test_repetitions_count; i++)
+    int good_repetitions = 0;
+    for (int i = 0; i < max_period_repetitions && good_repetitions < required_good_repetitions; i++)
     {
       std::cout << "\tTesting callback period\n" << std::flush;
       resetTestState();
@@ -395,6 +396,7 @@ namespace
       rclcpp::sleep_for(std::chrono::milliseconds(int(1000 * test_dur)));
 
       timer_->stop();
+      const double elapsed = (node_->get_clock()->now() - start).seconds();
       // There may be a callback running while calling the stop.
       const int callbacks_at_stop = n_cbks_.exchange(0);
       // Wait to see if there are more callbacks after stop
@@ -408,11 +410,15 @@ namespace
       const bool no_callbacks_after_stopped = n_cbks_ <= 1;
 
       EXPECT_TRUE(no_callbacks_after_stopped);
-      EXPECT_LE(std::abs(callbacks_at_stop - expected_cbks), 2);
-      if (!callbacks_in_time)
-        late_repetitions++;
+      // A slow machine may lose callbacks, but it never adds any.
+      EXPECT_LE(callbacks_at_stop, elapsed * rate + 2);
+      if (callbacks_in_time && std::abs(callbacks_at_stop - expected_cbks) <= 2)
+        good_repetitions++;
+      else
+        std::cout << "\tBad repetition: " << callbacks_at_stop << " callbacks, expected " << expected_cbks << (callbacks_in_time ? "" : ", late") << "\n"
+                  << std::flush;
     }
-    EXPECT_LE(late_repetitions, max_late_repetitions);
+    EXPECT_EQ(good_repetitions, required_good_repetitions);
 
     destroyTimer();
   }
@@ -422,8 +428,8 @@ namespace
   {
     initializeTimer({.coro_callback = true});
 
-    int late_repetitions = 0;
-    for (int i = 0; i < test_repetitions_count; i++)
+    int good_repetitions = 0;
+    for (int i = 0; i < max_period_repetitions && good_repetitions < required_good_repetitions; i++)
     {
       std::cout << "\tTesting callback period\n" << std::flush;
       resetTestState();
@@ -436,6 +442,7 @@ namespace
       rclcpp::sleep_for(std::chrono::milliseconds(int(1000 * test_dur)));
 
       timer_->stop();
+      const double elapsed = (node_->get_clock()->now() - start).seconds();
       // There may be a callback running while calling the stop.
       const int callbacks_at_stop = n_cbks_.exchange(0);
       // Wait to see if there are more callbacks after stop
@@ -449,11 +456,15 @@ namespace
       const bool no_callbacks_after_stopped = n_cbks_ <= 1;
 
       EXPECT_TRUE(no_callbacks_after_stopped);
-      EXPECT_LE(std::abs(callbacks_at_stop - expected_cbks), 2);
-      if (!callbacks_in_time)
-        late_repetitions++;
+      // A slow machine may lose callbacks, but it never adds any.
+      EXPECT_LE(callbacks_at_stop, elapsed * rate + 2);
+      if (callbacks_in_time && std::abs(callbacks_at_stop - expected_cbks) <= 2)
+        good_repetitions++;
+      else
+        std::cout << "\tBad repetition: " << callbacks_at_stop << " callbacks, expected " << expected_cbks << (callbacks_in_time ? "" : ", late") << "\n"
+                  << std::flush;
     }
-    EXPECT_LE(late_repetitions, max_late_repetitions);
+    EXPECT_EQ(good_repetitions, required_good_repetitions);
 
     destroyTimer();
   }

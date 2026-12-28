@@ -67,9 +67,9 @@ int main(int argc, char** argv)
 
     for (size_t i = 0; i < 4; ++i)
     {
-      logger.debug_throttle(100ms, "Throttled a: {}", i);
-      logger.debug_throttle(100ms, "Throttled b: {}", i);
-      std::this_thread::sleep_for(40ms);
+      logger.debug_throttle(500ms, "Throttled a: {}", i);
+      logger.debug_throttle(500ms, "Throttled b: {}", i);
+      std::this_thread::sleep_for(200ms);
     }
   }
   // DOCS: END EXAMPLE
@@ -86,9 +86,9 @@ int main(int argc, char** argv)
 
     for (size_t i = 0; i < 4; ++i)
     {
-      logger.info_throttle(100ms, "Throttled a: {}", i);
-      logger.info_throttle(100ms, "Throttled b: {}", i);
-      std::this_thread::sleep_for(40ms);
+      logger.info_throttle(500ms, "Throttled a: {}", i);
+      logger.info_throttle(500ms, "Throttled b: {}", i);
+      std::this_thread::sleep_for(200ms);
     }
   }
 
@@ -104,9 +104,9 @@ int main(int argc, char** argv)
 
     for (size_t i = 0; i < 4; ++i)
     {
-      logger.warning_throttle(100ms, "Throttled a: {}", i);
-      logger.warning_throttle(100ms, "Throttled b: {}", i);
-      std::this_thread::sleep_for(40ms);
+      logger.warning_throttle(500ms, "Throttled a: {}", i);
+      logger.warning_throttle(500ms, "Throttled b: {}", i);
+      std::this_thread::sleep_for(200ms);
     }
   }
 
@@ -122,9 +122,9 @@ int main(int argc, char** argv)
 
     for (size_t i = 0; i < 4; ++i)
     {
-      logger.error_throttle(100ms, "Throttled a: {}", i);
-      logger.error_throttle(100ms, "Throttled b: {}", i);
-      std::this_thread::sleep_for(40ms);
+      logger.error_throttle(500ms, "Throttled a: {}", i);
+      logger.error_throttle(500ms, "Throttled b: {}", i);
+      std::this_thread::sleep_for(200ms);
     }
   }
 
@@ -140,9 +140,9 @@ int main(int argc, char** argv)
 
     for (size_t i = 0; i < 4; ++i)
     {
-      logger.fatal_throttle(100ms, "Throttled a: {}", i);
-      logger.fatal_throttle(100ms, "Throttled b: {}", i);
-      std::this_thread::sleep_for(40ms);
+      logger.fatal_throttle(500ms, "Throttled a: {}", i);
+      logger.fatal_throttle(500ms, "Throttled b: {}", i);
+      std::this_thread::sleep_for(200ms);
     }
   }
 
