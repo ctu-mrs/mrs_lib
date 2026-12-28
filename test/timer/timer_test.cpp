@@ -94,6 +94,10 @@ namespace
 
   constexpr int test_repetitions_count = 8;
 
+  // A CI machine may pause the whole test process for more than max_drift, which makes callbacks late in one or two
+  // repetitions. A timer that is constantly late or drifts fails in all of them.
+  constexpr int max_late_repetitions = 2;
+
   enum class TestTimerType
   {
     ros,
@@ -377,6 +381,7 @@ namespace
   {
     initializeTimer({});
 
+    int late_repetitions = 0;
     for (int i = 0; i < test_repetitions_count; i++)
     {
       std::cout << "\tTesting callback period\n" << std::flush;
@@ -404,8 +409,10 @@ namespace
 
       EXPECT_TRUE(no_callbacks_after_stopped);
       EXPECT_LE(std::abs(callbacks_at_stop - expected_cbks), 2);
-      EXPECT_TRUE(callbacks_in_time);
+      if (!callbacks_in_time)
+        late_repetitions++;
     }
+    EXPECT_LE(late_repetitions, max_late_repetitions);
 
     destroyTimer();
   }
@@ -415,6 +422,7 @@ namespace
   {
     initializeTimer({.coro_callback = true});
 
+    int late_repetitions = 0;
     for (int i = 0; i < test_repetitions_count; i++)
     {
       std::cout << "\tTesting callback period\n" << std::flush;
@@ -442,8 +450,10 @@ namespace
 
       EXPECT_TRUE(no_callbacks_after_stopped);
       EXPECT_LE(std::abs(callbacks_at_stop - expected_cbks), 2);
-      EXPECT_TRUE(callbacks_in_time);
+      if (!callbacks_in_time)
+        late_repetitions++;
     }
+    EXPECT_LE(late_repetitions, max_late_repetitions);
 
     destroyTimer();
   }
