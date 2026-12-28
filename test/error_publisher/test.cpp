@@ -144,7 +144,7 @@ TEST_F(ErrorPublisherTest, add_general_error_appears_in_message)
   {
     for (const auto& error : msg.errors)
     {
-      if (error.type == "sensor_failure")
+      if (error.description == "sensor_failure")
       {
         found = true;
         break;
@@ -177,7 +177,7 @@ TEST_F(ErrorPublisherTest, add_general_error_deduplicates_by_id)
     int count = 0;
     for (const auto& error : msg.errors)
     {
-      if (error.type == "first_description" || error.type == "updated_description")
+      if (error.description == "first_description" || error.description == "updated_description")
         count++;
     }
     // The id-based dedup should keep only one entry
@@ -186,7 +186,7 @@ TEST_F(ErrorPublisherTest, add_general_error_deduplicates_by_id)
     bool has_updated = false;
     for (const auto& error : msg.errors)
     {
-      if (error.type == "updated_description")
+      if (error.description == "updated_description")
         has_updated = true;
     }
     EXPECT_TRUE(has_updated);
@@ -214,9 +214,9 @@ TEST_F(ErrorPublisherTest, add_general_error_different_ids_kept_separate)
       bool found_one = false, found_two = false;
       for (const auto& error : msg.errors)
       {
-        if (error.type == "error_one")
+        if (error.description == "error_one")
           found_one = true;
-        if (error.type == "error_two")
+        if (error.description == "error_two")
           found_two = true;
       }
       EXPECT_TRUE(found_one);
@@ -244,7 +244,7 @@ TEST_F(ErrorPublisherTest, add_oneshot_error_no_dedup)
     int count = 0;
     for (const auto& error : msg.errors)
     {
-      if (error.type == "duplicate_error")
+      if (error.description == "duplicate_error")
         count++;
     }
     if (count > 0)
@@ -425,9 +425,9 @@ TEST_F(ErrorPublisherTest, add_general_error_with_enum)
   {
     for (const auto& error : msg.errors)
     {
-      if (error.type == "sensor_failed")
+      if (error.description == "sensor_failed")
         found_sensor = true;
-      if (error.type == "comm_failed")
+      if (error.description == "comm_failed")
         found_comm = true;
     }
   }
@@ -460,9 +460,9 @@ TEST_F(ErrorPublisherTest, add_general_error_enum_deduplicates)
     bool has_old = false, has_new = false;
     for (const auto& error : msg.errors)
     {
-      if (error.type == "old_desc")
+      if (error.description == "old_desc")
         has_old = true;
-      if (error.type == "new_desc")
+      if (error.description == "new_desc")
         has_new = true;
     }
     if (has_new || has_old)
@@ -494,9 +494,9 @@ TEST_F(ErrorPublisherTest, mixed_error_types_single_publish)
   {
     for (const auto& error : msg.errors)
     {
-      if (error.type == "general_err")
+      if (error.description == "general_err")
         found_general = true;
-      if (error.type == "oneshot_err")
+      if (error.description == "oneshot_err")
         found_oneshot = true;
       if (error.type == mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_NODE)
         found_node = true;

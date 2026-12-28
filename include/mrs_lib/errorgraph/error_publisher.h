@@ -103,23 +103,12 @@ namespace mrs_lib
 
       /*!
        * \brief Add a special error type `waiting_for_topic`.
-       * You should prioritize using the addWaitingForNodeError() method if you know the node that should publish
-       * this topic to provide better information to the Errorgraph. Use this method if the node publishing
-       * the topic is unknown or can change.
+       * If the expected publisher of the topic is known, use the `expected_publisher` parameter to provide better information to the Errorgraph.
        *
        * \param topic_name       Full name of the topic that is being waited for.
+       * \param expected_publisher  Identifier of the node and component that is expected to publish this topic. If unknown, leave unspecified.
        */
-      void addWaitingForTopicError(const std::string& topic_name);
-
-      /*!
-       * \brief Add a special error type `waiting_for_topic`.
-       * If the expected publisher of the topic is known, use this method to provide better information to the Errorgraph. If the expected publisher is unknown
-       * or can change, use the overload without the `expected_publisher` parameter instead.
-       *
-       * \param topic_name       Full name of the topic that is being waited for.
-       * \param expected_publisher  Identifier of the node and component that is expected to publish this topic.
-       */
-      void addWaitingForTopicError(const std::string& topic_name, const node_id_t& expected_publisher);
+      void addWaitingForTopicError(const std::string& topic_name, const node_id_t& expected_publisher = {});
 
 
     private:
