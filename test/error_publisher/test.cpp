@@ -5,11 +5,18 @@
 
 #include <mrs_lib/errorgraph/error_publisher.h>
 #include <mrs_msgs/msg/errorgraph_element.hpp>
+#include <mrs_msgs/msg/errorgraph_element_array.hpp>
 #include <mrs_msgs/msg/errorgraph_error.hpp>
 
+#include <atomic>
 #include <chrono>
+#include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
 #include <vector>
 
 using namespace mrs_lib::errorgraph;
@@ -26,10 +33,14 @@ protected:
     clock_ = node_->get_clock();
 
     // Subscribe to the errors topic published by ErrorPublisher
-    sub_ = node_->create_subscription<mrs_msgs::msg::ErrorgraphElement>("~/errors", 10, [this](const mrs_msgs::msg::ErrorgraphElement::SharedPtr msg) {
-      std::scoped_lock lck(mtx_);
-      received_msgs_.push_back(*msg);
-    });
+    // received_arrays_: the arrays, received_msgs_: all their elements in order
+    sub_ =
+        node_->create_subscription<mrs_msgs::msg::ErrorgraphElementArray>("~/errors", 100, [this](const mrs_msgs::msg::ErrorgraphElementArray::SharedPtr msg) {
+          std::scoped_lock lck(mtx_);
+          received_arrays_.push_back(*msg);
+          for (const auto& element : msg->elements)
+            received_msgs_.push_back(element);
+        });
   }
 
   void TearDown() override
@@ -64,6 +75,54 @@ protected:
     return false;
   }
 
+  /// \brief Spin the node until an array whose elements are stamped after `time` is received or timeout.
+  bool waitForArrayStampedAfter(const rclcpp::Time& time, double timeout_s = 3.0)
+  {
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < std::chrono::duration<double>(timeout_s))
+    {
+      executor_->spin_some();
+      if (!getArraysStampedAfter(time).empty())
+        return true;
+      std::this_thread::sleep_for(10ms);
+    }
+    return false;
+  }
+
+  /// \brief Spin the node until at least `count` arrays are received or timeout.
+  bool waitForArrays(size_t count, double timeout_s = 3.0)
+  {
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < std::chrono::duration<double>(timeout_s))
+    {
+      executor_->spin_some();
+      {
+        std::scoped_lock lck(mtx_);
+        if (received_arrays_.size() >= count)
+          return true;
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+    return false;
+  }
+
+  /// \brief Get a copy of received arrays.
+  std::vector<mrs_msgs::msg::ErrorgraphElementArray> getReceivedArrays()
+  {
+    std::scoped_lock lck(mtx_);
+    return received_arrays_;
+  }
+
+  /// \brief Get a copy of the received arrays whose elements are stamped after `time`.
+  std::vector<mrs_msgs::msg::ErrorgraphElementArray> getArraysStampedAfter(const rclcpp::Time& time)
+  {
+    std::vector<mrs_msgs::msg::ErrorgraphElementArray> ret;
+    for (const auto& array : getReceivedArrays())
+      if (!array.elements.empty() && rclcpp::Time(array.elements[0].stamp, clock_->get_clock_type()) > time)
+        ret.push_back(array);
+    return ret;
+  }
+
   /// \brief Get a copy of received messages.
   std::vector<mrs_msgs::msg::ErrorgraphElement> getReceivedMessages()
   {
@@ -76,16 +135,36 @@ protected:
   {
     std::scoped_lock lck(mtx_);
     received_msgs_.clear();
+    received_arrays_.clear();
   }
 
   rclcpp::Node::SharedPtr node_;
   std::unique_ptr<rclcpp::Executor> executor_;
   rclcpp::Clock::SharedPtr clock_;
   std::unique_ptr<ErrorPublisher> publisher_;
-  rclcpp::Subscription<mrs_msgs::msg::ErrorgraphElement>::SharedPtr sub_;
+  rclcpp::Subscription<mrs_msgs::msg::ErrorgraphElementArray>::SharedPtr sub_;
   std::mutex mtx_;
   std::vector<mrs_msgs::msg::ErrorgraphElement> received_msgs_;
+  std::vector<mrs_msgs::msg::ErrorgraphElementArray> received_arrays_;
 };
+
+/* TEST: publishes one array with one element per tick //{ */
+
+TEST_F(ErrorPublisherTest, publishes_one_array_with_one_element_per_tick)
+{
+  createPublisher();
+
+  ASSERT_TRUE(waitForArrays(2));
+
+  for (const auto& array : getReceivedArrays())
+  {
+    ASSERT_EQ(array.elements.size(), 1u);
+    EXPECT_EQ(array.elements[0].source_node.node, "test_node");
+    EXPECT_EQ(array.elements[0].source_node.component, "test_component");
+  }
+}
+
+//}
 
 /* TEST: publishes messages with correct source node //{ */
 
@@ -508,6 +587,227 @@ TEST_F(ErrorPublisherTest, mixed_error_types_single_publish)
   EXPECT_TRUE(found_oneshot);
   EXPECT_TRUE(found_node);
   EXPECT_TRUE(found_topic);
+}
+
+//}
+
+/* TEST: handles share one array //{ */
+
+TEST_F(ErrorPublisherTest, handles_share_one_array)
+{
+  createPublisher();
+  auto lat = publisher_->createComponent("lat");
+  auto alt = publisher_->createComponent("alt");
+  lat->addOneshotError("lat err");
+
+  std::optional<mrs_msgs::msg::ErrorgraphElementArray> with_error;
+  const auto start = std::chrono::steady_clock::now();
+  while (!with_error && std::chrono::steady_clock::now() - start < 3s)
+  {
+    waitForArrays(1, 0.1);
+    for (const auto& array : getReceivedArrays())
+      for (const auto& element : array.elements)
+        for (const auto& error : element.errors)
+          if (error.description == "lat err")
+            with_error = array;
+  }
+  ASSERT_TRUE(with_error);
+
+  const auto& elements = with_error->elements;
+  ASSERT_EQ(elements.size(), 3u);
+  EXPECT_EQ(elements[0].source_node.component, "test_component");
+  EXPECT_EQ(elements[1].source_node.component, "lat");
+  EXPECT_EQ(elements[2].source_node.component, "alt");
+  for (const auto& element : elements)
+    EXPECT_EQ(element.source_node.node, "test_node");
+  EXPECT_TRUE(elements[0].errors.empty());
+  ASSERT_EQ(elements[1].errors.size(), 1u);
+  EXPECT_EQ(elements[1].errors[0].description, "lat err");
+  EXPECT_TRUE(elements[2].errors.empty());
+}
+
+//}
+
+/* TEST: handles create no publisher //{ */
+
+TEST_F(ErrorPublisherTest, handles_create_no_publisher)
+{
+  createPublisher();
+  auto lat = publisher_->createComponent("lat");
+  auto alt = publisher_->createComponent("alt");
+
+  ASSERT_TRUE(waitForArrays(1));
+  const std::string topic = node_->get_node_topics_interface()->resolve_topic_name("~/errors");
+  EXPECT_EQ(node_->count_publishers(topic), 1u);
+}
+
+//}
+
+/* TEST: a destroyed handle's element disappears //{ */
+
+TEST_F(ErrorPublisherTest, component_destroyed_removes_its_element)
+{
+  createPublisher();
+  auto lat = publisher_->createComponent("lat");
+
+  ASSERT_TRUE(waitForArrayStampedAfter(clock_->now()));
+  EXPECT_EQ(getReceivedArrays().back().elements.size(), 2u);
+
+  lat.reset();
+  const auto reset_time = clock_->now();
+
+  ASSERT_TRUE(waitForArrayStampedAfter(reset_time));
+  for (const auto& array : getArraysStampedAfter(reset_time))
+  {
+    ASSERT_EQ(array.elements.size(), 1u);
+    EXPECT_EQ(array.elements[0].source_node.component, "test_component");
+  }
+}
+
+//}
+
+/* TEST: a handle outlives its parent //{ */
+
+TEST_F(ErrorPublisherTest, handle_outlives_parent)
+{
+  createPublisher();
+  auto lat = publisher_->createComponent("lat");
+  publisher_.reset();
+  const auto reset_time = clock_->now();
+  lat->addOneshotError("still here");
+
+  ASSERT_TRUE(waitForArrayStampedAfter(clock_->now()));
+  bool found = false;
+  for (const auto& array : getArraysStampedAfter(reset_time))
+  {
+    ASSERT_EQ(array.elements.size(), 1u);
+    EXPECT_EQ(array.elements[0].source_node.component, "lat");
+    for (const auto& error : array.elements[0].errors)
+      if (error.description == "still here")
+        found = true;
+  }
+  EXPECT_TRUE(found);
+}
+
+//}
+
+/* TEST: dedup is per component //{ */
+
+TEST_F(ErrorPublisherTest, dedup_is_per_component)
+{
+  createPublisher(rclcpp::Rate(2.0));
+  auto lat = publisher_->createComponent("lat");
+
+  publisher_->addGeneralError(1, "a");
+  lat->addGeneralError(1, "b");
+  publisher_->addWaitingForTopicError("/t");
+  lat->addWaitingForTopicError("/t");
+
+  ASSERT_TRUE(waitForArrays(1));
+  const auto array = getReceivedArrays().front();
+  ASSERT_EQ(array.elements.size(), 2u);
+  for (const auto& element : array.elements)
+  {
+    ASSERT_EQ(element.errors.size(), 2u) << element.source_node.component;
+    EXPECT_EQ(element.errors[0].type, mrs_msgs::msg::ErrorgraphError::TYPE_GENERAL);
+    EXPECT_EQ(element.errors[0].description, element.source_node.component == "lat" ? "b" : "a");
+    EXPECT_EQ(element.errors[1].type, mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC);
+    EXPECT_EQ(element.errors[1].waited_for_topic, "/t");
+  }
+}
+
+//}
+
+/* TEST: handles with the same name merge into one element //{ */
+
+TEST_F(ErrorPublisherTest, same_name_components_merge_into_one_element)
+{
+  createPublisher(rclcpp::Rate(2.0));
+  auto lat1 = publisher_->createComponent("lat");
+  auto lat2 = publisher_->createComponent("lat");
+  lat1->addOneshotError("one");
+  lat2->addOneshotError("two");
+
+  ASSERT_TRUE(waitForArrays(1));
+  const auto array = getReceivedArrays().front();
+  ASSERT_EQ(array.elements.size(), 2u);
+  EXPECT_EQ(array.elements[0].source_node.component, "test_component");
+  EXPECT_EQ(array.elements[1].source_node.component, "lat");
+  ASSERT_EQ(array.elements[1].errors.size(), 2u);
+  EXPECT_EQ(array.elements[1].errors[0].description, "one");
+  EXPECT_EQ(array.elements[1].errors[1].description, "two");
+}
+
+//}
+
+/* TEST: concurrent adds from handles are all published //{ */
+
+TEST_F(ErrorPublisherTest, concurrent_adds_from_handles_are_all_published)
+{
+  createPublisher(rclcpp::Rate(50.0));
+  std::vector<std::unique_ptr<ErrorPublisher>> handles;
+  for (int i = 0; i < 2; i++)
+    handles.push_back(publisher_->createComponent("h" + std::to_string(i)));
+
+  // two threads per handle, adding while several arrays are published
+  std::atomic<bool> stop{false};
+  std::atomic<size_t> added{0};
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 4; i++)
+    threads.emplace_back([&, i]() {
+      for (int n = 0; !stop; n++)
+      {
+        handles[i % 2]->addOneshotError("t" + std::to_string(i) + "-" + std::to_string(n));
+        added++;
+        std::this_thread::sleep_for(50us);
+      }
+    });
+  const bool published_during_adds = waitForArrays(5);
+  stop = true;
+  for (auto& thread : threads)
+    thread.join();
+  ASSERT_TRUE(published_during_adds);
+
+  // an array built after the adds carries what the earlier ones did not
+  ASSERT_TRUE(waitForArrayStampedAfter(clock_->now()));
+
+  std::map<std::string, int> seen;
+  for (const auto& element : getReceivedMessages())
+    for (const auto& error : element.errors)
+      seen[error.description]++;
+
+  ASSERT_EQ(seen.size(), added);
+  for (const auto& [description, count] : seen)
+    EXPECT_EQ(count, 1) << description;
+}
+
+//}
+
+/* TEST: flushAndShutdown() publishes the errors of all components and exits //{ */
+
+using ErrorPublisherDeathTest = ErrorPublisherTest;
+
+TEST_F(ErrorPublisherDeathTest, flush_and_shutdown_publishes_and_exits)
+{
+  // the statement runs in a new process, which prints the errors it receives
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+  const auto flush = [this]() {
+    createPublisher(rclcpp::Rate(0.01)); // too slow for the timer to publish the errors
+    auto lat = publisher_->createComponent("lat");
+    publisher_->addOneshotError("main err");
+    lat->addOneshotError("lat err");
+
+    // receives during the wait in flushAndShutdown()
+    std::thread receiver([this]() {
+      waitForArrays(1);
+      for (const auto& element : getReceivedMessages())
+        for (const auto& error : element.errors)
+          std::cerr << element.source_node.component << ": " << error.description << ";";
+    });
+    lat->flushAndShutdown();
+  };
+  EXPECT_EXIT(flush(), ::testing::ExitedWithCode(1), "test_component: main err;lat: lat err;");
 }
 
 //}
