@@ -67,9 +67,12 @@ namespace mrs_lib
       /**
        * \brief Constructs an empty Errorgraph.
        *
-       * \param clock  Clock used for timestamping and staleness detection.
+       * \param clock                  Clock used for timestamping and staleness detection.
+       * \param not_reporting_timeout  A node without a report for longer than this is not reporting. It has to be longer
+       *                               than the `publish_period` of the ErrorPublishers.
        */
-      explicit Errorgraph(rclcpp::Clock::SharedPtr clock) : clock_(clock), now_(static_cast<int64_t>(0), clock->get_clock_type())
+      explicit Errorgraph(rclcpp::Clock::SharedPtr clock, const rclcpp::Duration& not_reporting_timeout = rclcpp::Duration::from_seconds(3.0))
+          : clock_(clock), not_reporting_timeout_(not_reporting_timeout), now_(static_cast<int64_t>(0), clock->get_clock_type())
       {
       }
 
@@ -290,9 +293,6 @@ namespace mrs_lib
         std::vector<error_t> errors; ///< List of errors reported by this element (nodes only).
         rclcpp::Time stamp;          ///< Last time this element was updated from a message.
 
-        static constexpr double DEFAULT_NOT_REPORTING_DELAY_SECONDS = 3.0;                                          ///< Default of \ref not_reporting_delay.
-        rclcpp::Duration not_reporting_delay = rclcpp::Duration::from_seconds(DEFAULT_NOT_REPORTING_DELAY_SECONDS); ///< Limit for \ref not_reporting.
-
         std::vector<element_t*> parents;  ///< Elements that depend on (are waiting for) this element. Set by \ref Errorgraph::prepare_graph().
         std::vector<element_t*> children; ///< Elements that this element depends on (is waiting for). Set by \ref Errorgraph::prepare_graph().
         bool loop_root = false;           ///< Whether this element is in a dependency loop, see \ref waits_for_itself(). Set by \ref Errorgraph::build_graph().
@@ -381,11 +381,12 @@ namespace mrs_lib
         /**
          * \brief Updates \ref not_reporting.
          *
-         * \param now  The time to evaluate it at.
+         * \param now      The time to evaluate it at.
+         * \param timeout  The longest time without a report.
          */
-        inline void update_not_reporting(const rclcpp::Time& now)
+        inline void update_not_reporting(const rclcpp::Time& now, const rclcpp::Duration& timeout)
         {
-          not_reporting = type != type_t::topic && now - stamp > not_reporting_delay;
+          not_reporting = type != type_t::topic && now - stamp > timeout;
         }
 
         /**
@@ -477,6 +478,7 @@ namespace mrs_lib
     private:
       std::vector<std::unique_ptr<element_t>> elements_; ///< All elements of the graph.
       rclcpp::Clock::SharedPtr clock_;                   ///< Clock used for timestamping and staleness detection.
+      rclcpp::Duration not_reporting_timeout_;           ///< Limit for \ref element_t::not_reporting.
       rclcpp::Time now_;                                 ///< The time \ref prepare_graph() evaluated the elements at, so one query uses one time.
 
       /**
@@ -556,7 +558,7 @@ namespace mrs_lib
        *
        * A node is an error root if:
        * - it has an error of its own (not only "waiting for"),
-       * - it is not reporting (never, or not for \ref element_t::DEFAULT_NOT_REPORTING_DELAY_SECONDS) and waits for nothing,
+       * - it is not reporting (never, or not within the `not_reporting_timeout`) and waits for nothing,
        * - it waits only for healthy nodes, or
        * - it is in a dependency loop.
        *

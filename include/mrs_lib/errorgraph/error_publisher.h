@@ -119,10 +119,9 @@ namespace mrs_lib
        *
        * The errors of all components sharing the publisher are published, then rclcpp::shutdown() is called.
        *
-       * \note To make sure that the published messages are propagated through ROS to any subscribers,
-       * the method waits 1s of real time after publishing before calling rclcpp::shutdown().
+       * \param shutdown_delay  How long to wait (in real time) between the publishing and rclcpp::shutdown(), so that the subscribers receive the message.
        */
-      void flushAndShutdown();
+      void flushAndShutdown(const rclcpp::Duration& shutdown_delay = rclcpp::Duration::from_seconds(1.0));
 
       /**
        * \brief Adds a custom error to be published in the next period.

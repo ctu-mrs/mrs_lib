@@ -143,12 +143,12 @@ namespace mrs_lib
 
     //}
 
-    void ErrorPublisher::flushAndShutdown()
+    void ErrorPublisher::flushAndShutdown(const rclcpp::Duration& shutdown_delay)
     {
       shared_->publish();
       shared_->timer->stop();
       // not by the ROS clock, the simulated time may not be running
-      std::this_thread::sleep_for(std::chrono::seconds(1));
+      std::this_thread::sleep_for(shutdown_delay.to_chrono<std::chrono::nanoseconds>());
       rclcpp::shutdown();
       exit(1);
     }
