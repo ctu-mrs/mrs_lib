@@ -18,16 +18,29 @@ namespace mrs_lib
   {
 
     /**
-     * \brief A helper class for aggregating and publishing errors to the Errorgraph.
-     * Report errors preventing your node from functioning properly using the respective methods.
-     * These are aggregated and periodically published by this class. After publishing, the list
-     * of errors is cleared, so take care when setting the `publish_period`.
+     * \brief Collects the errors of a node and publishes them periodically for the \ref Errorgraph.
      *
-     * Parts of a node that should appear as their own components in the Errorgraph (e.g. the estimators of
-     * a manager or the plugin of a HW API) get their own ErrorPublisher from createComponent(). All
-     * ErrorPublishers created this way share the publisher and the timer of the one they were created from:
-     * each period, one mrs_msgs::msg::ErrorgraphElementArray is published on `~/errors`, with one element
-     * per component (also when the component has no errors).
+     * Report everything that prevents the node from working. The errors are cleared after each publishing, so report
+     * an error again for as long as it lasts, more often than once per `publish_period`.
+     *
+     * Parts of a node that should be separate components in the Errorgraph (e.g. the estimators of a manager or the
+     * plugin of a HW API) use \ref createComponent(). They share the publisher and the timer: each period, one
+     * mrs_msgs::msg::ErrorgraphElementArray is published on `~/errors`, with one element per component, also for a
+     * component without errors.
+     *
+     * Example:
+     * \code{.cpp}
+     * enum class error_type_t : uint16_t { nan_in_odometry };
+     *
+     * // keep both as long as the node runs, e.g. as members
+     * ErrorPublisher error_publisher(node, node->get_clock(), "EstimationManager", "main");
+     * const auto lat_gps = error_publisher.createComponent("lat_gps");
+     *
+     * // in a timer, while the problems last
+     * error_publisher.addGeneralError(error_type_t::nan_in_odometry, "NaN in odometry");
+     * error_publisher.addWaitingForTopicError("/uav1/hw_api/gnss", {"HwApiManager", "main"});
+     * lat_gps->addWaitingForNodeError({"HwApiManager", "main"});
+     * \endcode
      */
     class ErrorPublisher
     {
@@ -67,6 +80,7 @@ namespace mrs_lib
 
       /*!
        * \brief Removes this component, with its errors that were not published yet.
+       *
        * Its element is not published anymore, unless another component has the same name.
        * The publisher and the timer are destroyed with the last ErrorPublisher sharing them.
        */
@@ -79,6 +93,7 @@ namespace mrs_lib
 
       /*!
        * \brief Creates an ErrorPublisher for another component of the same node.
+       *
        * It shares the publisher and the timer of this one, its errors are published in the same
        * mrs_msgs::msg::ErrorgraphElementArray, as an element with `component_name` and the node name of this one.
        * Components with the same name are published as one element, but repeated errors are merged only within one component.
@@ -100,6 +115,7 @@ namespace mrs_lib
 
       /*!
        * \brief Add a custom error to the list of aggregated errors to be published in the next period.
+       *
        * This method uses the `id` to distinguish between different error types and avoid error duplication.
        * If an element with the same `id` is found in the list of currently aggregated errors, it will be replaced
        * by the new one provided. Otherwise, a new error will be added to the list.
@@ -111,6 +127,7 @@ namespace mrs_lib
 
       /*!
        * \brief A convenience overload for custom enumeration types.
+       *
        * This overload just casts the `id` parameter to the `error_id_t` type so that you can call it with
        * your own enumeration type more easily without casting it yourself.
        *
@@ -126,6 +143,7 @@ namespace mrs_lib
 
       /*!
        * \brief Add an error that only appears once.
+       *
        * This overload assumes that the error is unique, so it cannot be duplicate and doesn't need an identifier.
        * Useful for errors during initialization that lead to termination of the node anyways.
        *
@@ -135,9 +153,10 @@ namespace mrs_lib
 
       /*!
        * \brief Add a special error type `waiting_for_node`.
+       *
        * Use this whenever your node is blocked because it waits for some kind of input from another node, such as
        * a transformation, messages, a service, etc. This helps construct the Errorgraph and decide which errors
-       * are the roots problems blocking the system. If you don't know the component of the node for the node_id,
+       * are the root problems blocking the system. If you don't know the component of the node for the node_id,
        * use `main`.
        *
        * \param node_id          Identifier of the node and component that is being waited for. If the component is unknown, use `main`.
@@ -146,6 +165,7 @@ namespace mrs_lib
 
       /*!
        * \brief Add a special error type `waiting_for_topic`.
+       *
        * If the expected publisher of the topic is known, use the `expected_publisher` parameter to provide better information to the Errorgraph.
        *
        * \param topic_name       Full name of the topic that is being waited for.
