@@ -92,18 +92,6 @@ namespace mrs_lib
           return type == errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE;
         }
 
-        /// \brief Returns true if this error is waiting for the given topic.
-        inline bool is_waiting_for(const std::string& topic) const
-        {
-          return type == errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC && waited_for_topic.has_value() && waited_for_topic.value() == topic;
-        }
-
-        /// \brief Returns true if this error is waiting for the given node.
-        inline bool is_waiting_for(const node_id_t& node_id) const
-        {
-          return type == errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE && waited_for_node.has_value() && waited_for_node.value() == node_id;
-        }
-
         /// \brief Construct from a ROS message.
         error_t(const errorgraph_error_msg_t& msg) : type(msg.type)
         {
@@ -157,9 +145,6 @@ namespace mrs_lib
         std::vector<error_t> errors; ///< List of errors reported by this node.
         rclcpp::Time stamp;          ///< Last time this element was updated.
         bool not_reporting;          ///< Whether this node has stopped reporting (stale).
-
-        /// \brief Convert to a ROS message.
-        errorgraph_element_msg_t to_msg() const;
       };
 
       //}
@@ -180,9 +165,6 @@ namespace mrs_lib
         std::optional<node_id_t> expected_publisher; ///< The node expected to publish the topic, empty if unknown.
         rclcpp::Time stamp;                          ///< The waiting node's last report time in the roots; zero otherwise.
         bool not_reporting;                          ///< Whether the waiting node has stopped reporting, in the roots; false otherwise.
-
-        /// \brief Convert to a ROS message.
-        errorgraph_element_msg_t to_msg() const;
       };
 
       //}
@@ -293,12 +275,6 @@ namespace mrs_lib
           return ret;
         }
 
-        /// \brief Returns true if this element has any dependency errors.
-        inline bool is_waiting_for() const
-        {
-          return std::any_of(std::begin(errors), std::end(errors), [](const auto& error) { return error.is_waiting_for(); });
-        }
-
         /// \brief Returns true if the element has errors and all of them are "waiting for" dependencies,
         /// i.e. the element has no genuine error mixed in among its "waiting for" entries.
         ///
@@ -310,12 +286,6 @@ namespace mrs_lib
             return unhealthy_publisher != nullptr;
 
           return !errors.empty() && std::all_of(std::begin(errors), std::end(errors), [](const auto& error) { return error.is_waiting_for(); });
-        }
-
-        /// \brief Returns true if this element is waiting for the given node.
-        inline bool is_waiting_for(const node_id_t& node_id) const
-        {
-          return std::any_of(std::begin(errors), std::end(errors), [node_id](const auto& error) { return error.is_waiting_for(node_id); });
         }
 
         /// \brief Returns true if this element has no errors and is actively reporting.
@@ -390,17 +360,6 @@ namespace mrs_lib
           unhealthy_publisher = nullptr;
         }
 
-        /// \brief Convert to a ROS message.
-        errorgraph_element_msg_t to_msg() const
-        {
-          errorgraph_element_msg_t ret;
-          ret.stamp = stamp;
-          ret.source_node = source_node.to_msg();
-          for (const auto& error : errors)
-            ret.errors.push_back(error.to_msg());
-          return ret;
-        }
-
         /**
          * \brief Returns the element as it is.
          *
@@ -420,7 +379,6 @@ namespace mrs_lib
 
     private:
       std::vector<std::unique_ptr<element_t>> elements_;
-      bool graph_up_to_date_ = false;
       rclcpp::Clock::SharedPtr clock_;
       rclcpp::Time now_; ///< The time \ref prepare_graph() evaluated the elements at, so one query uses one time.
 

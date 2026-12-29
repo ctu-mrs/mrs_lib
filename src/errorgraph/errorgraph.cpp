@@ -75,7 +75,6 @@ namespace mrs_lib
           DFS(elem);
         last_unvisited++;
       }
-      graph_up_to_date_ = true;
     }
 
     Errorgraph::graph_t Errorgraph::get_graph()
@@ -182,7 +181,6 @@ namespace mrs_lib
     void Errorgraph::prepare_graph()
     {
       // reset the graph first
-      graph_up_to_date_ = false;
       for (const auto& el_ptr : elements_)
         el_ptr->reset_graph_helpers();
 
@@ -267,8 +265,6 @@ namespace mrs_lib
       element->errors.clear();
       for (const auto& error_msg : msg.errors)
         element->errors.emplace_back(error_msg);
-
-      graph_up_to_date_ = false;
     }
 
     Errorgraph::element_info_t Errorgraph::element_t::to_info() const
@@ -289,31 +285,6 @@ namespace mrs_lib
       ret.reserve(parents.size());
       for (const auto* parent : parents)
         ret.push_back(topic_info_t{topic_name, parent->source_node, expected_publisher, parent->stamp, parent->is_not_reporting()});
-      return ret;
-    }
-
-    errorgraph_element_msg_t Errorgraph::node_info_t::to_msg() const
-    {
-      errorgraph_element_msg_t ret;
-      ret.stamp = stamp;
-      ret.source_node = source_node.to_msg();
-      for (const auto& error : errors)
-        ret.errors.push_back(error.to_msg());
-      return ret;
-    }
-
-    errorgraph_element_msg_t Errorgraph::topic_info_t::to_msg() const
-    {
-      errorgraph_element_msg_t ret;
-      ret.stamp = stamp;
-      ret.source_node = source_node.to_msg();
-
-      errorgraph_error_msg_t topic_error;
-      topic_error.stamp = stamp;
-      topic_error.type = mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC;
-      topic_error.waited_for_topic = topic_name;
-      topic_error.expected_publisher = expected_publisher.value_or(node_id_t{}).to_msg();
-      ret.errors.push_back(topic_error);
       return ret;
     }
   } // namespace errorgraph
