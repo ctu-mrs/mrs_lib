@@ -7,9 +7,11 @@
 #include <mrs_msgs/msg/errorgraph_element.hpp>
 #include <mrs_msgs/msg/errorgraph_element_array.hpp>
 #include <mrs_msgs/msg/errorgraph_error.hpp>
+#include <rosgraph_msgs/msg/clock.hpp>
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -783,6 +785,115 @@ TEST_F(ErrorPublisherTest, concurrent_adds_from_handles_are_all_published)
 
 //}
 
+/* TEST: nodes of one process with the same topic share one publisher and one array //{ */
+
+TEST_F(ErrorPublisherTest, nodes_with_the_same_topic_share_the_publisher)
+{
+  const std::string topic = node_->get_node_topics_interface()->resolve_topic_name("~/errors");
+  const auto other_node = std::make_shared<rclcpp::Node>("other_node", rclcpp::NodeOptions().arguments({"--ros-args", "-r", "~/errors:=" + topic}));
+
+  createPublisher();
+  auto other = std::make_unique<ErrorPublisher>(other_node, other_node->get_clock(), "other_node", "test_component", rclcpp::Rate(50.0));
+  EXPECT_EQ(node_->count_publishers(topic), 1u);
+
+  const auto part = other->createComponent("part");
+  std::this_thread::sleep_for(100ms);
+  clearReceivedMessages();
+  const auto start = clock_->now();
+  ASSERT_TRUE(waitForArrayStampedAfter(start));
+
+  std::vector<std::string> names;
+  const auto shared_array = getArraysStampedAfter(start).front();
+  for (const auto& element : shared_array.elements)
+    names.push_back(element.source_node.node + "." + element.source_node.component);
+  EXPECT_EQ(names, (std::vector<std::string>{"test_node.test_component", "other_node.test_component", "other_node.part"}));
+
+  // the publisher outlives the ErrorPublisher that created it
+  publisher_.reset();
+  const auto after_reset = clock_->now();
+  ASSERT_TRUE(waitForArrayStampedAfter(after_reset));
+  const auto other_array = getArraysStampedAfter(after_reset).front();
+  for (const auto& element : other_array.elements)
+    EXPECT_EQ(element.source_node.node, "other_node");
+}
+
+//}
+
+/* TEST: nodes of one process with different topics have their own publishers //{ */
+
+TEST_F(ErrorPublisherTest, nodes_with_different_topics_do_not_share_the_publisher)
+{
+  createPublisher();
+  const auto other_node = std::make_shared<rclcpp::Node>("other_node");
+  const ErrorPublisher other(other_node, other_node->get_clock(), "other_node", "main", rclcpp::Rate(50.0));
+  EXPECT_EQ(node_->count_publishers("/other_node/errors"), 1u);
+
+  ASSERT_TRUE(waitForArrays(2));
+  for (const auto& element : getReceivedMessages())
+    EXPECT_EQ(element.source_node.node, "test_node");
+}
+
+//}
+
+/* TEST: a node joining a running publisher is not published as healthy before it can report its errors //{ */
+
+TEST_F(ErrorPublisherTest, joined_node_is_published_from_the_second_tick)
+{
+  createPublisher(rclcpp::Rate(5.0));
+  ASSERT_TRUE(waitForArrays(1));
+  std::this_thread::sleep_for(50ms); // joins well after the tick, so that the next one is less than a period away
+  ErrorPublisher other(node_, clock_, "other_node", "main", rclcpp::Rate(5.0));
+  const auto healthy = other.createComponent("healthy");
+  const auto failed = other.createComponent("failed");
+  failed->addOneshotError("err");
+  clearReceivedMessages();
+  ASSERT_TRUE(waitForArrays(2));
+
+  const auto arrays = getReceivedArrays();
+  ASSERT_EQ(arrays[0].elements.size(), 2u);
+  EXPECT_EQ(arrays[0].elements[0].source_node.component, "test_component");
+  EXPECT_EQ(arrays[0].elements[1].source_node.component, "failed");
+  EXPECT_EQ(arrays[1].elements.size(), 4u);
+}
+
+//}
+
+/* TEST: the same when the simulated time starts after the node joined, the timer then ticks twice at once //{ */
+
+TEST_F(ErrorPublisherTest, joined_node_is_held_back_when_the_simulated_time_starts)
+{
+  const auto options = rclcpp::NodeOptions()
+                           .arguments({"--ros-args", "-r", "~/errors:=" + std::string(sub_->get_topic_name())})
+                           .parameter_overrides({rclcpp::Parameter("use_sim_time", true)});
+  const auto first_node = std::make_shared<rclcpp::Node>("first_node", options);
+  const auto other_node = std::make_shared<rclcpp::Node>("other_node", options);
+  const auto clock_pub = node_->create_publisher<rosgraph_msgs::msg::Clock>("/clock", rclcpp::ClockQoS());
+  ErrorPublisher first(first_node, first_node->get_clock(), "first_node", "main", rclcpp::Rate(1.0));
+  ErrorPublisher other(other_node, other_node->get_clock(), "other_node", "main", rclcpp::Rate(1.0));
+
+  // publishes the time until `count` arrays are received
+  const auto wait_at = [&](const int32_t time_s, const size_t count) {
+    rosgraph_msgs::msg::Clock msg;
+    msg.clock.sec = time_s;
+    for (int i = 0; i < 100; i++)
+    {
+      clock_pub->publish(msg);
+      if (waitForArrays(count, 0.05))
+        return true;
+    }
+    return false;
+  };
+
+  ASSERT_TRUE(wait_at(100, 2));
+  ASSERT_TRUE(wait_at(101, 3));
+  const auto arrays = getReceivedArrays();
+  EXPECT_EQ(arrays[0].elements.size(), 1u);
+  EXPECT_EQ(arrays[1].elements.size(), 1u);
+  EXPECT_EQ(arrays[2].elements.size(), 2u);
+}
+
+//}
+
 /* TEST: flushAndShutdown() publishes the errors of all components and exits //{ */
 
 using ErrorPublisherDeathTest = ErrorPublisherTest;
@@ -806,6 +917,58 @@ TEST_F(ErrorPublisherDeathTest, flush_and_shutdown_publishes_and_exits)
           std::cerr << element.source_node.component << ": " << error.description << ";";
     });
     lat->flushAndShutdown();
+  };
+  EXPECT_EXIT(flush(), ::testing::ExitedWithCode(1), "test_component: main err;lat: lat err;");
+}
+
+//}
+
+/* TEST: flushAndShutdown() exits also when the simulated time is not running //{ */
+
+TEST_F(ErrorPublisherDeathTest, flush_and_shutdown_exits_without_simulated_time)
+{
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+  const auto flush = []() {
+    // a different exit code if it does not exit in time
+    std::thread([]() {
+      std::this_thread::sleep_for(10s);
+      std::_Exit(2);
+    }).detach();
+
+    const auto options = rclcpp::NodeOptions().parameter_overrides({rclcpp::Parameter("use_sim_time", true)});
+    const auto node = std::make_shared<rclcpp::Node>("sim_time_node", options);
+    ErrorPublisher(node, node->get_clock(), "sim_time_node", "main").flushAndShutdown();
+  };
+  EXPECT_EXIT(flush(), ::testing::ExitedWithCode(1), "");
+}
+
+//}
+
+/* TEST: the message of a second flushAndShutdown() still contains the errors of the first one //{ */
+
+TEST_F(ErrorPublisherDeathTest, second_flush_and_shutdown_keeps_the_errors_of_the_first)
+{
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+  const auto flush = [this]() {
+    createPublisher(rclcpp::Rate(0.01));
+    auto lat = publisher_->createComponent("lat");
+    publisher_->addOneshotError("main err");
+
+    std::thread second([&]() {
+      std::this_thread::sleep_for(500ms);
+      lat->addOneshotError("lat err");
+      lat->flushAndShutdown();
+    });
+    std::thread receiver([this]() {
+      if (!waitForArrays(2))
+        return;
+      for (const auto& element : getReceivedArrays()[1].elements)
+        for (const auto& error : element.errors)
+          std::cerr << element.source_node.component << ": " << error.description << ";";
+    });
+    publisher_->flushAndShutdown();
   };
   EXPECT_EXIT(flush(), ::testing::ExitedWithCode(1), "test_component: main err;lat: lat err;");
 }

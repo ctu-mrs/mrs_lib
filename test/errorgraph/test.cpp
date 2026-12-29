@@ -763,6 +763,25 @@ TEST_F(ErrorgraphTest, node_becomes_not_reporting_after_delay)
 
 //}
 
+/* TEST: the not reporting timeout is configurable //{ */
+TEST_F(ErrorgraphTest, not_reporting_timeout_is_configurable)
+{
+  auto msg = create_element_msg("node", "comp", {});
+  msg.stamp = clock_->now() - rclcpp::Duration::from_seconds(10);
+
+  for (const auto& [timeout, not_reporting] : {std::pair{5.0, true}, std::pair{60.0, false}})
+  {
+    Errorgraph errorgraph(clock_, rclcpp::Duration::from_seconds(timeout));
+    errorgraph.add_element_from_msg(msg);
+    const auto graph = errorgraph.get_graph();
+    const auto* elem = find_node(graph, "node");
+    ASSERT_NE(elem, nullptr);
+    EXPECT_EQ(std::get<Errorgraph::node_info_t>(elem->info).not_reporting, not_reporting) << "timeout " << timeout;
+  }
+}
+
+//}
+
 /* TEST: graph rebuilds after updates //{ */
 
 TEST_F(ErrorgraphTest, graph_rebuilds_after_updates)
