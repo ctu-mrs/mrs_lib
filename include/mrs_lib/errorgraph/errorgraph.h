@@ -65,7 +65,7 @@ namespace mrs_lib
     {
     public:
       /**
-       * \brief Construct an empty Errorgraph.
+       * \brief Constructs an empty Errorgraph.
        *
        * \param clock  Clock used for timestamping and staleness detection.
        */
@@ -90,25 +90,41 @@ namespace mrs_lib
         std::optional<node_id_t> waited_for_node;    ///< Node ID if this is a "waiting for node" error.
         std::optional<node_id_t> expected_publisher; ///< Expected publisher of the topic if this is a "waiting for topic" error and it is known.
 
-        /// \brief Returns true if this error indicates a dependency (waiting for a topic or node).
+        /**
+         * \brief Checks if this error is a wait for a topic or a node.
+         *
+         * \return true if this error is a wait, false for a general error.
+         */
         inline bool is_waiting_for() const
         {
           return is_waiting_for_topic() || is_waiting_for_node();
         }
 
-        /// \brief Returns true if this error is waiting for a topic.
+        /**
+         * \brief Checks if this error is a wait for a topic.
+         *
+         * \return true if this error is waiting for a topic.
+         */
         inline bool is_waiting_for_topic() const
         {
           return type == errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC;
         }
 
-        /// \brief Returns true if this error is waiting for a node.
+        /**
+         * \brief Checks if this error is a wait for a node.
+         *
+         * \return true if this error is waiting for a node.
+         */
         inline bool is_waiting_for_node() const
         {
           return type == errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE;
         }
 
-        /// \brief Construct from a ROS message.
+        /**
+         * \brief Constructs the error from a ROS message.
+         *
+         * \param msg  The received ErrorgraphError message.
+         */
         error_t(const errorgraph_error_msg_t& msg) : type(msg.type)
         {
           switch (msg.type)
@@ -128,7 +144,11 @@ namespace mrs_lib
           stamp = msg.stamp;
         }
 
-        /// \brief Convert to a ROS message.
+        /**
+         * \brief Converts the error to a ROS message.
+         *
+         * \return the ErrorgraphError message.
+         */
         errorgraph_error_msg_t to_msg() const
         {
           errorgraph_error_msg_t ret;
@@ -185,12 +205,16 @@ namespace mrs_lib
 
       //}
 
-      /// \brief Type-safe variant representing either a node or topic element info.
+      /**
+       * \brief Type-safe variant representing either a node or topic element info.
+       */
       using element_info_t = std::variant<node_info_t, topic_info_t>;
 
       /* graph_t //{ */
 
-      /// \brief One element of a \ref graph_t snapshot.
+      /**
+       * \brief One element of a \ref graph_t snapshot.
+       */
       struct graph_element_t
       {
         size_t id;                       ///< ID of the element, unique within the graph; a node keeps it across snapshots, a topic may not.
@@ -199,14 +223,20 @@ namespace mrs_lib
         bool error_root;                 ///< Whether this element is an error root, see \ref get_graph().
       };
 
-      /// \brief A snapshot of the whole graph, taken by \ref get_graph().
+      /**
+       * \brief A snapshot of the whole graph, taken by \ref get_graph().
+       */
       struct graph_t
       {
         rclcpp::Time stamp;                      ///< When the snapshot was taken.
         std::vector<graph_element_t> elements;   ///< All elements of the graph.
         std::vector<element_info_t> error_roots; ///< The error roots, see \ref get_graph().
 
-        /// \brief Convert to a ROS message.
+        /**
+         * \brief Converts the snapshot to a ROS message.
+         *
+         * \return the Errorgraph message.
+         */
         mrs_msgs::msg::Errorgraph to_msg() const;
       };
 
@@ -226,7 +256,9 @@ namespace mrs_lib
        */
       struct element_t
       {
-        /// \brief Whether this element represents a node or a topic.
+        /**
+         * \brief Whether an element represents a node or a topic.
+         */
         enum class type_t
         {
           node,
@@ -257,18 +289,32 @@ namespace mrs_lib
 
         std::vector<error_t> errors; ///< List of errors reported by this element (nodes only).
         rclcpp::Time stamp;          ///< Last time this element was updated from a message.
-        static constexpr double DEFAULT_NOT_REPORTING_DELAY_SECONDS = 3.0;
-        rclcpp::Duration not_reporting_delay = rclcpp::Duration::from_seconds(DEFAULT_NOT_REPORTING_DELAY_SECONDS);
+
+        static constexpr double DEFAULT_NOT_REPORTING_DELAY_SECONDS = 3.0;                                          ///< Default of \ref not_reporting_delay.
+        rclcpp::Duration not_reporting_delay = rclcpp::Duration::from_seconds(DEFAULT_NOT_REPORTING_DELAY_SECONDS); ///< Limit for \ref not_reporting.
 
         std::vector<element_t*> parents;  ///< Elements that depend on (are waiting for) this element. Set by \ref Errorgraph::prepare_graph().
         std::vector<element_t*> children; ///< Elements that this element depends on (is waiting for). Set by \ref Errorgraph::prepare_graph().
         bool loop_root = false;           ///< Whether this element is in a dependency loop, see \ref waits_for_itself(). Set by \ref Errorgraph::build_graph().
 
-        /// \brief Construct a node element.
+        /**
+         * \brief Constructs a node element.
+         *
+         * \param element_id   Unique ID of the element within the graph.
+         * \param source_node  ID of the node.
+         * \param clock        Clock of the graph, for the type of \ref stamp.
+         */
         element_t(size_t element_id, const node_id_t& source_node, rclcpp::Clock::SharedPtr clock)
             : element_id(element_id), type(type_t::node), source_node(source_node), stamp(static_cast<int64_t>(0), clock->get_clock_type()){};
 
-        /// \brief Construct a topic element.
+        /**
+         * \brief Constructs a topic element.
+         *
+         * \param element_id          Unique ID of the element within the graph.
+         * \param topic_name          Name of the topic.
+         * \param expected_publisher  Expected publisher of the topic, empty if unknown.
+         * \param clock               Clock of the graph, for the type of \ref stamp.
+         */
         element_t(size_t element_id, const std::string& topic_name, const std::optional<node_id_t> expected_publisher, rclcpp::Clock::SharedPtr clock)
             : element_id(element_id),
               type(type_t::topic),
@@ -297,6 +343,10 @@ namespace mrs_lib
          * \brief Checks if the element has errors and all of them are waits.
          *
          * A topic only waits if its expected publisher is not healthy, see \ref unhealthy_publisher.
+         *
+         * \return true if the element only waits, false if it has no errors or an error of its own.
+         *
+         * \note Only valid after \ref Errorgraph::prepare_graph() for a topic.
          */
         inline bool is_only_waiting_for() const
         {
@@ -306,20 +356,30 @@ namespace mrs_lib
           return !errors.empty() && std::all_of(std::begin(errors), std::end(errors), [](const auto& error) { return error.is_waiting_for(); });
         }
 
-        /// \brief Returns true if this element has no errors and is actively reporting.
+        /**
+         * \brief Checks if this element has no errors and is reporting.
+         *
+         * \return true if the element is healthy.
+         *
+         * \note Only valid after \ref update_not_reporting().
+         */
         inline bool is_no_error() const
         {
           return !is_not_reporting() && errors.empty();
         }
 
-        /// \brief Returns true if this node element has stopped reporting (stale) at the last \ref update_not_reporting().
+        /**
+         * \brief Checks if this node is not reporting (stale).
+         *
+         * \return the result of the last \ref update_not_reporting(), always false for a topic.
+         */
         inline bool is_not_reporting() const
         {
           return not_reporting;
         }
 
         /**
-         * \brief Evaluates whether this node element has stopped reporting (stale).
+         * \brief Updates \ref not_reporting.
          *
          * \param now  The time to evaluate it at.
          */
@@ -331,7 +391,9 @@ namespace mrs_lib
         /**
          * \brief Checks if a node has a problem that nothing it waits for (\ref children) explains.
          *
-         * \return false for a healthy node.
+         * \return true if the node has such a problem, false for a healthy node.
+         *
+         * \note Only valid after \ref Errorgraph::prepare_graph().
          */
         bool has_unexplained_problem() const
         {
@@ -349,9 +411,11 @@ namespace mrs_lib
         }
 
         /**
-         * \brief Returns true if this element is an error root.
+         * \brief Checks if this element is an error root.
          *
          * The rule is at \ref Errorgraph::get_graph().
+         *
+         * \return true if the element is an error root.
          *
          * \note Only valid after \ref Errorgraph::build_graph().
          */
@@ -366,11 +430,22 @@ namespace mrs_lib
           return loop_root || has_unexplained_problem();
         }
 
-        /// \brief Returns true if this element is in a dependency loop: it waits for itself through the elements it waits for.
-        /// \note Only valid after \ref Errorgraph::prepare_graph().
+        /**
+         * \brief Checks if this element is in a dependency loop.
+         *
+         * It is if it waits for itself through the elements it waits for (\ref children).
+         *
+         * \return true if the element is in a loop.
+         *
+         * \note Only valid after \ref Errorgraph::prepare_graph().
+         */
         bool waits_for_itself() const;
 
-        /// \brief Resets all member variables used when preparing and building the graph.
+        /**
+         * \brief Resets the members used when building the graph.
+         *
+         * These are the ones set by \ref Errorgraph::prepare_graph() and \ref Errorgraph::build_graph(), except \ref not_reporting.
+         */
         void reset_graph_helpers()
         {
           children.clear();
@@ -391,6 +466,8 @@ namespace mrs_lib
          * \brief Returns the element as \ref graph_t::error_roots lists it.
          *
          * \return a node once, a topic once per node waiting for it.
+         *
+         * \note Only valid after \ref Errorgraph::prepare_graph().
          */
         std::vector<element_info_t> to_root_infos() const;
       };
@@ -398,13 +475,28 @@ namespace mrs_lib
       //}
 
     private:
-      std::vector<std::unique_ptr<element_t>> elements_;
-      rclcpp::Clock::SharedPtr clock_;
-      rclcpp::Time now_; ///< The time \ref prepare_graph() evaluated the elements at, so one query uses one time.
+      std::vector<std::unique_ptr<element_t>> elements_; ///< All elements of the graph.
+      rclcpp::Clock::SharedPtr clock_;                   ///< Clock used for timestamping and staleness detection.
+      rclcpp::Time now_;                                 ///< The time \ref prepare_graph() evaluated the elements at, so one query uses one time.
 
-      // returns elements that `by_element` is waiting for
+      /**
+       * \brief Returns the elements that an element is waiting for.
+       *
+       * Each element once, those not in the graph are skipped.
+       *
+       * \param by_element  The waiting element.
+       *
+       * \return raw (non-owning) pointers to the elements.
+       */
       std::vector<element_t*> find_elements_waited_for(const element_t& by_element);
 
+      /**
+       * \brief Returns the element of a node.
+       *
+       * \param node_id  ID of the node.
+       *
+       * \return a raw (non-owning) pointer to the element if found, nullptr otherwise.
+       */
       element_t* find_node_element_mutable(const node_id_t& node_id);
 
       /**
@@ -412,8 +504,8 @@ namespace mrs_lib
        *
        * A topic has a separate element for each expected publisher, an unknown one included.
        *
-       * \param topic_name Name of the topic.
-       * \param expected_publisher Expected publisher of the topic, empty if unknown.
+       * \param topic_name          Name of the topic.
+       * \param expected_publisher  Expected publisher of the topic, empty if unknown.
        *
        * \return a raw (non-owning) pointer to the element if found, nullptr otherwise.
        */
@@ -428,14 +520,33 @@ namespace mrs_lib
        */
       void prepare_graph();
 
-      /// \brief Prepares the graph and marks the dependency loops; \ref get_graph() calls it first.
+      /**
+       * \brief Prepares the graph and marks the dependency loops.
+       *
+       * Calls \ref prepare_graph() and sets \ref element_t::loop_root. \ref get_graph() calls it first.
+       */
       void build_graph();
 
+      /**
+       * \brief Adds an element of a topic.
+       *
+       * \param topic_name          Name of the topic.
+       * \param expected_publisher  Expected publisher of the topic, empty if unknown.
+       *
+       * \return a raw (non-owning) pointer to the new element.
+       */
       element_t* add_new_element(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher = std::nullopt);
 
+      /**
+       * \brief Adds an element of a node.
+       *
+       * \param node_id  ID of the node.
+       *
+       * \return a raw (non-owning) pointer to the new element.
+       */
       element_t* add_new_element(const node_id_t& node_id);
 
-      size_t last_element_id = 0;
+      size_t last_element_id = 0; ///< ID of the next new element.
 
     public:
       /**
@@ -453,12 +564,12 @@ namespace mrs_lib
        * healthy, or if the topic is in a dependency loop. It is listed once per waiting node (\ref
        * topic_info_t::source_node).
        *
-       * \return All elements with the IDs of the elements they are waiting for, and the error roots.
+       * \return all elements with the IDs of the elements they are waiting for, and the error roots.
        */
       graph_t get_graph();
 
       /**
-       * \brief Add or update an element from a received ROS message.
+       * \brief Adds or updates an element from a received ROS message.
        *
        * The errors and the stamp of an existing element are replaced. The elements are connected at the next \ref get_graph().
        *
