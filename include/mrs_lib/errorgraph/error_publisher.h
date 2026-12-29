@@ -24,9 +24,12 @@ namespace mrs_lib
      * an error again for as long as it lasts, more often than once per `publish_period`.
      *
      * Parts of a node that should be separate components in the Errorgraph (e.g. the estimators of a manager or the
-     * plugin of a HW API) use \ref createComponent(). They share the publisher and the timer: each period, one
-     * mrs_msgs::msg::ErrorgraphElementArray is published on `~/errors`, with one element per component, also for a
-     * component without errors.
+     * plugin of a HW API) use \ref createComponent().
+     *
+     * All ErrorPublishers of a process with the same (remapped) topic `~/errors` share one publisher and one timer, e.g.
+     * all nodes in a container: each period, one mrs_msgs::msg::ErrorgraphElementArray is published, with one element per
+     * component, also for a component without errors. More publishers would lose messages with rmw_zenoh, which drops
+     * those published concurrently from one process on one topic (https://github.com/ros2/rmw_zenoh/issues/1120).
      *
      * Example:
      * \code{.cpp}
@@ -65,12 +68,14 @@ namespace mrs_lib
        */
       struct component_t
       {
+        std::string node_name;               ///< Name of the node.
         std::string name;                    ///< Name of the component.
         std::vector<error_wrapper_t> errors; ///< Errors added since the last publishing.
+        std::optional<rclcpp::Time> joined;  ///< When it joined a running shared publisher, empty once it was published.
       };
 
       /**
-       * \brief The publisher, the timer and the components shared by all ErrorPublishers of the node.
+       * \brief The publisher, the timer and the components shared by all ErrorPublishers of the process with the same topic.
        */
       struct shared_t;
 
@@ -78,11 +83,15 @@ namespace mrs_lib
       /**
        * \brief Constructs the ErrorPublisher of a node.
        *
+       * The first ErrorPublisher of the topic in the process creates the shared publisher and timer with its `node`, `clock` and
+       * `publish_period`, the others use them. The `node` exists until the last of them is destroyed.
+       * A node that joined later is published without errors only after a whole period, including its components created before that.
+       *
        * \param node            The ROS2 node used for publisher advertisement and timer registration.
        * \param clock           The clock used for timestamping the published error messages.
        * \param node_name       Name of the ROS node used for filling out the node_id in the published error messages.
        * \param component_name  Name of the component used for filling out the node_id in the published error messages.
-       * \param publish_period  How often will the aggregated errors be published (the first time after a random one to two periods).
+       * \param publish_period  How often will the aggregated errors be published.
        */
       ErrorPublisher(const rclcpp::Node::SharedPtr node, const rclcpp::Clock::SharedPtr clock, const std::string& node_name, const std::string& component_name,
                      const rclcpp::Rate& publish_period = rclcpp::Rate(1.0));
@@ -186,14 +195,14 @@ namespace mrs_lib
 
     private:
       /**
-       * \brief Constructs the ErrorPublisher of a component.
+       * \brief Constructs the ErrorPublisher of another component of the same node.
        *
-       * \param shared          The shared publisher to use.
+       * \param parent          An ErrorPublisher of the node.
        * \param component_name  Name of the component used for filling out the node_id in the published error messages.
        */
-      ErrorPublisher(const std::shared_ptr<shared_t>& shared, const std::string& component_name);
+      ErrorPublisher(const ErrorPublisher& parent, const std::string& component_name);
 
-      std::shared_ptr<shared_t> shared_;       ///< Shared with the other ErrorPublishers of the node.
+      std::shared_ptr<shared_t> shared_;       ///< Shared with the other ErrorPublishers of the process with the same topic.
       std::shared_ptr<component_t> component_; ///< The component of this ErrorPublisher.
     };
 
