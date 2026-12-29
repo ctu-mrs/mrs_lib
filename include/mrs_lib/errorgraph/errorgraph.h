@@ -244,11 +244,9 @@ namespace mrs_lib
         static constexpr double DEFAULT_NOT_REPORTING_DELAY_SECONDS = 3.0;
         rclcpp::Duration not_reporting_delay = rclcpp::Duration::from_seconds(DEFAULT_NOT_REPORTING_DELAY_SECONDS);
 
-        std::vector<element_t*> parents;  ///< Elements that depend on (are waiting for) this element.
-        std::vector<element_t*> children; ///< Elements that this element depends on (is waiting for).
-        bool visited = false;             ///< Set once this element has been fully processed by \ref Errorgraph::DFS().
-        bool on_stack = false;            ///< Set while this element is an ancestor on the current \ref Errorgraph::DFS() path.
-        bool loop_root = false;           ///< Set by \ref Errorgraph::DFS() when this element is a member of a genuine dependency loop.
+        std::vector<element_t*> parents;  ///< Elements that depend on (are waiting for) this element. Set by \ref Errorgraph::prepare_graph().
+        std::vector<element_t*> children; ///< Elements that this element depends on (is waiting for). Set by \ref Errorgraph::prepare_graph().
+        bool loop_root = false;           ///< Whether this element is in a dependency loop, see \ref waits_for_itself(). Set by \ref Errorgraph::build_graph().
 
         /// \brief Construct a node element.
         element_t(size_t element_id, const node_id_t& source_node, rclcpp::Clock::SharedPtr clock)
@@ -348,13 +346,15 @@ namespace mrs_lib
           return loop_root || has_unexplained_problem();
         }
 
+        /// \brief Returns true if this element is in a dependency loop: it waits for itself through the elements it waits for.
+        /// \note Only valid after \ref Errorgraph::prepare_graph().
+        bool waits_for_itself() const;
+
         /// \brief Resets all member variables used when preparing and building the graph.
         void reset_graph_helpers()
         {
           children.clear();
           parents.clear();
-          visited = false;
-          on_stack = false;
           loop_root = false;
           waited_for = false;
           unhealthy_publisher = nullptr;
@@ -399,24 +399,13 @@ namespace mrs_lib
        */
       element_t* find_topic_element_mutable(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher);
 
+      /// \brief Adds the missing elements, removes the topics nobody waits for, refreshes \ref element_t::not_reporting,
+      /// links the topics to their unhealthy publishers (\ref element_t::unhealthy_publisher) and connects the elements
+      /// (\ref element_t::children, \ref element_t::parents).
       void prepare_graph();
 
+      /// \brief Prepares the graph and marks the dependency loops; \ref get_graph() calls it first.
       void build_graph();
-
-      /**
-       * \brief A depth-first search of the graph used by build_graph() to fill out the whole graph.
-       *
-       * The primary purpose of this method is to fill out the \ref element_t::parents and \ref element_t::children members to build one part of the graph.
-       *
-       * It also marks the members of dependency loops (\ref element_t::loop_root).
-       *
-       * \note A loop is only marked for a true back-edge, i.e. reaching an element that is
-       * still an ancestor on the current DFS path. Reaching an element that was already fully processed via some other, unrelated path - e.g. a
-       * diamond-shaped (reconverging, acyclic) dependency graph - is not a loop and is not marked as one.
-       *
-       * \param from The starting element of the DFS.
-       */
-      void DFS(element_t* from);
 
       element_t* add_new_element(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher = std::nullopt);
 
@@ -433,7 +422,7 @@ namespace mrs_lib
        * explains: it has a genuine error (not only "waiting for", see \ref element_t::is_only_waiting_for()), it is not
        * reporting and waits for nothing, or all it waits for are healthy (no-error, actively-reporting) nodes. A healthy
        * node is never a root, even if other elements wait for it. Every member of a dependency loop is a root too -- see
-       * \ref DFS().
+       * \ref element_t::waits_for_itself().
        *
        * A topic that nodes are waiting for is a root if its expected publisher is unknown, not in the graph, or healthy
        * (reporting without errors); it is then listed once per waiting node, attributed to that node (\ref
