@@ -94,7 +94,7 @@ namespace mrs_lib
        * \brief Publishes all aggregated errors (of all components sharing the publisher), calls rclcpp::shutdown() and exits the process.
        *
        * \note To make sure that the published messages are propagated through ROS to any subscribers,
-       * the method waits 1s after publishing before calling rclcpp::shutdown().
+       * the method waits 1s of real time after publishing before calling rclcpp::shutdown().
        */
       void flushAndShutdown();
 
