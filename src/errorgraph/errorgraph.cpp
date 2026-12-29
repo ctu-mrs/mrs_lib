@@ -177,7 +177,7 @@ namespace mrs_lib
       // evaluate all elements at one time, so that a node cannot stop reporting in the middle of a query
       now_ = clock_->now();
       for (const auto& el_ptr : elements_)
-        el_ptr->update_not_reporting(now_);
+        el_ptr->update_not_reporting(now_, not_reporting_timeout_);
 
       // link each topic that someone waits for to its expected publisher if the publisher is not healthy; if the
       // publisher is healthy, unknown or not in the graph, it isn't the cause of the missing topic, so the topic itself

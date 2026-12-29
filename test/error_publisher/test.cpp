@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -808,6 +809,28 @@ TEST_F(ErrorPublisherDeathTest, flush_and_shutdown_publishes_and_exits)
     lat->flushAndShutdown();
   };
   EXPECT_EXIT(flush(), ::testing::ExitedWithCode(1), "test_component: main err;lat: lat err;");
+}
+
+//}
+
+/* TEST: flushAndShutdown() exits also when the simulated time is not running //{ */
+
+TEST_F(ErrorPublisherDeathTest, flush_and_shutdown_exits_without_simulated_time)
+{
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+  const auto flush = []() {
+    // a different exit code if it does not exit in time
+    std::thread([]() {
+      std::this_thread::sleep_for(10s);
+      std::_Exit(2);
+    }).detach();
+
+    const auto options = rclcpp::NodeOptions().parameter_overrides({rclcpp::Parameter("use_sim_time", true)});
+    const auto node = std::make_shared<rclcpp::Node>("sim_time_node", options);
+    ErrorPublisher(node, node->get_clock(), "sim_time_node", "main").flushAndShutdown();
+  };
+  EXPECT_EXIT(flush(), ::testing::ExitedWithCode(1), "");
 }
 
 //}
