@@ -7,30 +7,8 @@ namespace mrs_lib
   namespace errorgraph
   {
 
-    std::vector<Errorgraph::element_info_t> Errorgraph::find_dependency_roots(const node_id_t& node_id, bool* loop_detected_out)
+    void Errorgraph::DFS(element_t* from)
     {
-      // first, make sure that the elements are connected as the graph
-      prepare_graph();
-      const auto elem = find_node_element_mutable(node_id);
-      if (elem == nullptr)
-        return {};
-
-      const auto raw_roots = DFS(elem, loop_detected_out);
-      std::vector<element_info_t> roots;
-      roots.reserve(raw_roots.size());
-      for (const auto* el : raw_roots)
-      {
-        const auto infos = el->to_root_infos();
-        roots.insert(std::end(roots), std::begin(infos), std::end(infos));
-      }
-      return roots;
-    }
-
-    std::vector<const Errorgraph::element_t*> Errorgraph::DFS(element_t* from, bool* loop_detected_out)
-    {
-      std::vector<const element_t*> roots;
-      bool loop_detected = false;
-
       // A helper struct for traversing an error graph potentially containing loops, allowing loop detection and reconstruction.
       struct frame_t
       {
@@ -46,15 +24,7 @@ namespace mrs_lib
         elem->visited = true;
         elem->on_stack = true;
 
-        // pre-find the elements this one is waiting for, if any, to be used in this function
-        const auto waited_for = find_elements_waited_for(*elem);
-
-        // Dependency loop-based root errors are handled below, this only checks other root error causes.
-        const bool is_root = elem->is_error_root(&waited_for);
-        if (is_root)
-          roots.push_back(elem);
-
-        stack.push_back(frame_t{elem, waited_for, 0});
+        stack.push_back(frame_t{elem, find_elements_waited_for(*elem), 0});
       };
 
       push_frame(from);
@@ -77,14 +47,7 @@ namespace mrs_lib
             // membership (el -> ... -> frame.elem -> el), so mark all of it, not just el
             const auto cycle_start = std::find_if(stack.begin(), stack.end(), [el](const frame_t& f) { return f.elem == el; });
             for (auto it = cycle_start; it != stack.end(); ++it)
-            {
-              if (!it->elem->loop_root)
-              {
-                it->elem->loop_root = true;
-                roots.push_back(it->elem);
-              }
-            }
-            loop_detected = true;
+              it->elem->loop_root = true;
           } else if (!el->visited)
           {
             push_frame(el);
@@ -97,10 +60,6 @@ namespace mrs_lib
           stack.pop_back();
         }
       }
-
-      if (loop_detected_out != nullptr)
-        *loop_detected_out = loop_detected;
-      return roots;
     }
 
     void Errorgraph::build_graph()
@@ -116,22 +75,6 @@ namespace mrs_lib
           DFS(elem);
         last_unvisited++;
       }
-      graph_up_to_date_ = true;
-    }
-
-    std::vector<Errorgraph::element_info_t> Errorgraph::find_error_roots()
-    {
-      build_graph();
-      std::vector<element_info_t> roots;
-      for (const auto& el_ptr : elements_)
-      {
-        if (el_ptr->is_error_root())
-        {
-          const auto infos = el_ptr->to_root_infos();
-          roots.insert(std::end(roots), std::begin(infos), std::end(infos));
-        }
-      }
-      return roots;
     }
 
     Errorgraph::graph_t Errorgraph::get_graph()
@@ -188,34 +131,6 @@ namespace mrs_lib
       return ret;
     }
 
-    std::vector<Errorgraph::element_info_t> Errorgraph::find_roots()
-    {
-      build_graph();
-      std::vector<element_info_t> roots;
-      for (const auto& el_ptr : elements_)
-      {
-        if (!el_ptr->is_only_waiting_for() || el_ptr->loop_root)
-        {
-          const auto infos = el_ptr->to_root_infos();
-          roots.insert(std::end(roots), std::begin(infos), std::end(infos));
-        }
-      }
-      return roots;
-    }
-
-    std::vector<Errorgraph::element_info_t> Errorgraph::find_leaves()
-    {
-      build_graph(); // Ensures parent/child relationships are built
-      std::vector<element_info_t> leaves;
-      for (const auto& el_ptr : elements_)
-      {
-        // A leaf has no parents, i.e. no one else in the graph waits for it
-        if (el_ptr->parents.empty())
-          leaves.push_back(el_ptr->to_info());
-      }
-      return leaves;
-    }
-
     std::vector<Errorgraph::element_t*> Errorgraph::find_elements_waited_for(const element_t& by_element)
     {
       std::vector<element_t*> waited_for_elements;
@@ -263,31 +178,9 @@ namespace mrs_lib
         return elem_it->get();
     }
 
-    std::optional<Errorgraph::element_info_t> Errorgraph::find_element(const std::string& topic_name)
-    {
-      // any element of the topic, whatever its expected publisher
-      const auto elem_it = std::ranges::find_if(
-          elements_, [&topic_name](const auto& el_ptr) { return el_ptr->type == element_t::type_t::topic && el_ptr->topic_name == topic_name; });
-      if (elem_it == std::end(elements_))
-        return std::nullopt;
-      auto* elem = elem_it->get();
-      elem->update_not_reporting(clock_->now());
-      return elem->to_info();
-    }
-
-    std::optional<Errorgraph::element_info_t> Errorgraph::find_element(const node_id_t& node_id)
-    {
-      auto* elem = find_node_element_mutable(node_id);
-      if (elem == nullptr)
-        return std::nullopt;
-      elem->update_not_reporting(clock_->now());
-      return elem->to_info();
-    }
-
     void Errorgraph::prepare_graph()
     {
       // reset the graph first
-      graph_up_to_date_ = false;
       for (const auto& el_ptr : elements_)
         el_ptr->reset_graph_helpers();
 
@@ -360,7 +253,7 @@ namespace mrs_lib
       return element;
     }
 
-    Errorgraph::element_info_t Errorgraph::add_element_from_msg(const errorgraph_element_msg_t& msg)
+    void Errorgraph::add_element_from_msg(const errorgraph_element_msg_t& msg)
     {
       const node_id_t& source_node_id = node_id_t::from_msg(msg.source_node);
       element_t* element = find_node_element_mutable(source_node_id);
@@ -372,11 +265,6 @@ namespace mrs_lib
       element->errors.clear();
       for (const auto& error_msg : msg.errors)
         element->errors.emplace_back(error_msg);
-
-      element->update_not_reporting(clock_->now());
-      graph_up_to_date_ = false;
-
-      return element->to_info();
     }
 
     Errorgraph::element_info_t Errorgraph::element_t::to_info() const
@@ -398,101 +286,6 @@ namespace mrs_lib
       for (const auto* parent : parents)
         ret.push_back(topic_info_t{topic_name, parent->source_node, expected_publisher, parent->stamp, parent->is_not_reporting()});
       return ret;
-    }
-
-    errorgraph_element_msg_t Errorgraph::node_info_t::to_msg() const
-    {
-      errorgraph_element_msg_t ret;
-      ret.stamp = stamp;
-      ret.source_node = source_node.to_msg();
-      for (const auto& error : errors)
-        ret.errors.push_back(error.to_msg());
-      return ret;
-    }
-
-    errorgraph_element_msg_t Errorgraph::topic_info_t::to_msg() const
-    {
-      errorgraph_element_msg_t ret;
-      ret.stamp = stamp;
-      ret.source_node = source_node.to_msg();
-
-      errorgraph_error_msg_t topic_error;
-      topic_error.stamp = stamp;
-      topic_error.type = mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC;
-      topic_error.waited_for_topic = topic_name;
-      topic_error.expected_publisher = expected_publisher.value_or(node_id_t{}).to_msg();
-      ret.errors.push_back(topic_error);
-      return ret;
-    }
-
-    void Errorgraph::write_dot(std::ostream& os)
-    {
-      build_graph();
-
-      const auto now = clock_->now();
-      os << "digraph G\n{\n";
-      for (const auto& element : elements_)
-      {
-        // define the element itself
-        os << "  " << element->element_id << " [label=<<B><U>";
-
-        // use either the node ID or the topic name as the element label
-        // based on its type
-        switch (element->type)
-        {
-        case element_t::type_t::topic:
-          os << element->topic_name;
-          break;
-        case element_t::type_t::node:
-          os << element->source_node;
-          break;
-        }
-        os << "</U></B><BR/>";
-
-        // add more info about the element (topics never actively "report", so staleness is only
-        // meaningful for node elements -- see element_t::is_not_reporting())
-        if (element->type == element_t::type_t::node)
-        {
-          if (element->is_not_reporting())
-            os << "not reporting";
-          else
-            os << "age: " << (now - element->stamp).seconds() << "s";
-        } else if (element->expected_publisher.has_value())
-        {
-          os << "expected from " << element->expected_publisher.value();
-        }
-        for (const auto& error : element->errors)
-        {
-          if (error.is_waiting_for())
-            continue;
-          os << "<BR/>" << error.description;
-        }
-        os << ">";
-
-        // draw a shape of the element based on its type
-        // for topics, use a diamond shape
-        if (element->type == element_t::type_t::topic)
-          os << " shape=diamond";
-        // if it is root, mark it with a box shape
-        else if (element->children.empty())
-          os << " shape=box";
-        // otherwise, it's just a normal node, so leave the default shape
-
-        // if the node has errors or has not reported yet, mark it with a red color
-        if (!element->is_no_error())
-          os << " color=red";
-
-        // if the node is not reporting, draw it dashed
-        if (element->is_not_reporting())
-          os << " style=dashed";
-
-        os << "];\n";
-
-        // define connections to all children
-        for (const auto& child : element->children)
-          os << "  " << element->element_id << " -> " << child->element_id << "[label=\"waiting for\"];\n";
-      }
-      os << "}";
     }
   } // namespace errorgraph
 } // namespace mrs_lib

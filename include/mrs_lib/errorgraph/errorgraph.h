@@ -35,17 +35,16 @@ namespace mrs_lib
      * 1. Subscribe to error messages from all nodes in the system.
      * 2. Feed each element of each received `mrs_msgs::msg::ErrorgraphElementArray` (what ErrorPublisher publishes) to
      *    \ref add_element_from_msg().
-     * 3. Query the graph using \ref find_error_roots(), \ref find_dependency_roots(), etc., or take a snapshot of the whole
-     *    graph using \ref get_graph() (e.g. to publish it as a message).
-     * 4. Optionally export the graph in DOT format using \ref write_dot() for visualization.
+     * 3. Take a snapshot of the graph using \ref get_graph(): its elements and the error roots (e.g. to publish it as a
+     *    message).
      *
-     * \note **Return types:** Query methods return \ref element_info_t (a `std::variant<node_info_t, topic_info_t>`)
-     * which contains a copy of the element's data.
+     * \note **Return types:** The snapshot holds the elements as \ref element_info_t (a `std::variant<node_info_t,
+     * topic_info_t>`), a copy of the element's data.
      * Use std::get<node_info_t>(element_info) or std::get<topic_info_t>(element_info) to access the specific type.
      *
      * \see ErrorPublisher for the publishing side that nodes use to report errors.
-     * \see ErroGraphViewer at https://github.com/ctu-mrs/mrs_errorgraph_viewer/blob/ros2/src/errorgraph_viewer.cpp
-     * for an example of using the Errorgraph and visualizing it.
+     * \see mrs_errorgraph_viewer at https://github.com/ctu-mrs/mrs_errorgraph_viewer, which draws the graph that
+     * DiagnosticsManager publishes from \ref get_graph().
      */
     class Errorgraph
     {
@@ -93,18 +92,6 @@ namespace mrs_lib
           return type == errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE;
         }
 
-        /// \brief Returns true if this error is waiting for the given topic.
-        inline bool is_waiting_for(const std::string& topic) const
-        {
-          return type == errorgraph_error_msg_t::TYPE_WAITING_FOR_TOPIC && waited_for_topic.has_value() && waited_for_topic.value() == topic;
-        }
-
-        /// \brief Returns true if this error is waiting for the given node.
-        inline bool is_waiting_for(const node_id_t& node_id) const
-        {
-          return type == errorgraph_error_msg_t::TYPE_WAITING_FOR_NODE && waited_for_node.has_value() && waited_for_node.value() == node_id;
-        }
-
         /// \brief Construct from a ROS message.
         error_t(const errorgraph_error_msg_t& msg) : type(msg.type)
         {
@@ -147,7 +134,7 @@ namespace mrs_lib
       /* node_info_t //{ */
 
       /**
-       * \brief Public view of a node element, returned by query methods.
+       * \brief Public view of a node element, as in a \ref graph_t snapshot.
        *
        * Contains a copy of the relevant data from the internal element representation,
        * without exposing graph-traversal internals.
@@ -158,9 +145,6 @@ namespace mrs_lib
         std::vector<error_t> errors; ///< List of errors reported by this node.
         rclcpp::Time stamp;          ///< Last time this element was updated.
         bool not_reporting;          ///< Whether this node has stopped reporting (stale).
-
-        /// \brief Convert to a ROS message.
-        errorgraph_element_msg_t to_msg() const;
       };
 
       //}
@@ -168,7 +152,7 @@ namespace mrs_lib
       /* topic_info_t //{ */
 
       /**
-       * \brief Public view of a topic element, returned by query methods.
+       * \brief Public view of a topic element, as in a \ref graph_t snapshot.
        *
        * Contains a copy of the relevant data from the internal element representation,
        * without exposing graph-traversal internals.
@@ -177,13 +161,10 @@ namespace mrs_lib
       {
         std::string topic_name;                      ///< Topic name.
         node_id_t source_node;                       ///< The node waiting for the topic, in the roots (one entry per waiting node);
-                                                     ///< empty from find_element().
+                                                     ///< empty otherwise.
         std::optional<node_id_t> expected_publisher; ///< The node expected to publish the topic, empty if unknown.
         rclcpp::Time stamp;                          ///< The waiting node's last report time in the roots; zero otherwise.
         bool not_reporting;                          ///< Whether the waiting node has stopped reporting, in the roots; false otherwise.
-
-        /// \brief Convert to a ROS message.
-        errorgraph_element_msg_t to_msg() const;
       };
 
       //}
@@ -197,9 +178,9 @@ namespace mrs_lib
       struct graph_element_t
       {
         size_t id;                       ///< ID of the element, unique within the graph; a node keeps it across snapshots, a topic may not.
-        element_info_t info;             ///< The element's data, as \ref find_element() returns it.
+        element_info_t info;             ///< The element's data.
         std::vector<size_t> waiting_for; ///< IDs of the elements this element is waiting for.
-        bool error_root;                 ///< Whether \ref find_error_roots() reports this element.
+        bool error_root;                 ///< Whether this element is an error root, see \ref get_graph().
       };
 
       /// \brief A snapshot of the whole graph, taken by \ref get_graph().
@@ -207,7 +188,7 @@ namespace mrs_lib
       {
         rclcpp::Time stamp;                      ///< When the snapshot was taken.
         std::vector<graph_element_t> elements;   ///< All elements of the graph.
-        std::vector<element_info_t> error_roots; ///< What \ref find_error_roots() returned when the snapshot was taken.
+        std::vector<element_info_t> error_roots; ///< The error roots, see \ref get_graph().
 
         /// \brief Convert to a ROS message.
         mrs_msgs::msg::Errorgraph to_msg() const;
@@ -224,8 +205,8 @@ namespace mrs_lib
        * (identified by name). Node elements carry a list of errors; topic elements
        * serve as intermediate vertices connecting nodes in the dependency graph.
        *
-       * \note This type is used internally for graph operations. Public API methods
-       * return \ref element_info_t instead.
+       * \note This type is used internally for graph operations. The snapshot
+       * holds \ref element_info_t instead.
        */
       struct element_t
       {
@@ -294,12 +275,6 @@ namespace mrs_lib
           return ret;
         }
 
-        /// \brief Returns true if this element has any dependency errors.
-        inline bool is_waiting_for() const
-        {
-          return std::any_of(std::begin(errors), std::end(errors), [](const auto& error) { return error.is_waiting_for(); });
-        }
-
         /// \brief Returns true if the element has errors and all of them are "waiting for" dependencies,
         /// i.e. the element has no genuine error mixed in among its "waiting for" entries.
         ///
@@ -311,12 +286,6 @@ namespace mrs_lib
             return unhealthy_publisher != nullptr;
 
           return !errors.empty() && std::all_of(std::begin(errors), std::end(errors), [](const auto& error) { return error.is_waiting_for(); });
-        }
-
-        /// \brief Returns true if this element is waiting for the given node.
-        inline bool is_waiting_for(const node_id_t& node_id) const
-        {
-          return std::any_of(std::begin(errors), std::end(errors), [node_id](const auto& error) { return error.is_waiting_for(node_id); });
         }
 
         /// \brief Returns true if this element has no errors and is actively reporting.
@@ -338,14 +307,11 @@ namespace mrs_lib
         }
 
         /**
-         * \brief Checks if a node has a problem that nothing in \p waited_for explains.
-         *
-         * \param waited_for  The list of elements that could explain the problem. Should be obtained with find_elements_waited_for(), passed as an extra
-         * parameter for efficiency where this method is used.
+         * \brief Checks if a node has a problem that nothing it waits for (\ref children) explains.
          *
          * \return false for a healthy node.
          */
-        bool has_unexplained_problem(const std::vector<element_t*>& waited_for) const
+        bool has_unexplained_problem() const
         {
           // a healthy node has no problem
           if (is_no_error())
@@ -357,7 +323,7 @@ namespace mrs_lib
 
           // only waits: unexplained if nothing it waits for explains the wait (a topic or a node with a problem would)
           const auto explains_wait = [](const element_t* child) { return child->type == element_t::type_t::topic || !child->is_no_error(); };
-          return std::none_of(waited_for.begin(), waited_for.end(), explains_wait);
+          return std::none_of(children.begin(), children.end(), explains_wait);
         }
 
         /**
@@ -367,25 +333,19 @@ namespace mrs_lib
          * For a topic, this means that it is a root iff it does not wait for its expected publisher.
          * For a node, it is a root iff it has a problem that nothing it waits for explains.
          *
-         * The elements waited for by this element can optionally be specified, which is used in DFS while the graph
-         * is only being built and the `children` member is thus potentially not yet filled out.
+         * \note Only valid after build_graph().
          *
-         * \note loop_root is filled out in build_graph(), so loop-based root errors are only detected after the graph was built.
-         *
-         * \param waited_for_ptr The elements waited for by this element if `children` is not filled out yet.
-         * \return true iff it is a root error and the graph was built.
+         * \return true iff it is a root error.
          */
-        bool is_error_root(const std::vector<element_t*>* waited_for_ptr = nullptr) const
+        bool is_error_root() const
         {
           // a topic is a root when someone waits for it and its expected publisher is not unhealthy (see element_t::unhealthy_publisher),
           // or when it is in a loop
           if (type == element_t::type_t::topic)
             return !parents.empty() && (!is_only_waiting_for() || loop_root);
 
-          const auto& waited_for = waited_for_ptr == nullptr ? children : *waited_for_ptr;
-
           // a node in a loop of waits, or with a problem that nothing it waits for explains (so a healthy node is never a root)
-          return loop_root || has_unexplained_problem(waited_for);
+          return loop_root || has_unexplained_problem();
         }
 
         /// \brief Resets all member variables used when preparing and building the graph.
@@ -400,17 +360,6 @@ namespace mrs_lib
           unhealthy_publisher = nullptr;
         }
 
-        /// \brief Convert to a ROS message.
-        errorgraph_element_msg_t to_msg() const
-        {
-          errorgraph_element_msg_t ret;
-          ret.stamp = stamp;
-          ret.source_node = source_node.to_msg();
-          for (const auto& error : errors)
-            ret.errors.push_back(error.to_msg());
-          return ret;
-        }
-
         /**
          * \brief Returns the element as it is.
          *
@@ -419,7 +368,7 @@ namespace mrs_lib
         element_info_t to_info() const;
 
         /**
-         * \brief Returns the element as find_error_roots() reports it.
+         * \brief Returns the element as \ref graph_t::error_roots lists it.
          *
          * \return a node once, a topic once per node waiting for it.
          */
@@ -430,7 +379,6 @@ namespace mrs_lib
 
     private:
       std::vector<std::unique_ptr<element_t>> elements_;
-      bool graph_up_to_date_ = false;
       rclcpp::Clock::SharedPtr clock_;
       rclcpp::Time now_; ///< The time \ref prepare_graph() evaluated the elements at, so one query uses one time.
 
@@ -460,20 +408,15 @@ namespace mrs_lib
        *
        * The primary purpose of this method is to fill out the \ref element_t::parents and \ref element_t::children members to build one part of the graph.
        *
-       * The returned vector is the root errors found by this search, which are used by
-       * \ref find_dependency_roots() (and, via \ref element_t::loop_root, by \ref find_roots()
-       * and \ref find_error_roots() too).
+       * It also marks the members of dependency loops (\ref element_t::loop_root).
        *
-       * \note A loop is only reported for a true back-edge, i.e. reaching an element that is
+       * \note A loop is only marked for a true back-edge, i.e. reaching an element that is
        * still an ancestor on the current DFS path. Reaching an element that was already fully processed via some other, unrelated path - e.g. a
-       * diamond-shaped (reconverging, acyclic) dependency graph - is not a loop and is not reported as one.
+       * diamond-shaped (reconverging, acyclic) dependency graph - is not a loop and is not marked as one.
        *
        * \param from The starting element of the DFS.
-       * \param loop_detected_out If not `nullptr`, it will be set to `true` if a loop was detected during the search, to `false` otherwise.
-       *
-       * \return a vector of roots found during this search.
        */
-      std::vector<const element_t*> DFS(element_t* from, bool* loop_detected_out = nullptr);
+      void DFS(element_t* from);
 
       element_t* add_new_element(const std::string& topic_name, const std::optional<node_id_t>& expected_publisher = std::nullopt);
 
@@ -483,113 +426,34 @@ namespace mrs_lib
 
     public:
       /**
-       * \brief Write the graph in Graphviz DOT format.
-       * \param os  Output stream to write the DOT representation to.
-       */
-      void write_dot(std::ostream& os);
-
-      /**
-       * \brief Find the root-cause elements blocking the given node.
+       * \brief Takes a snapshot of the whole graph: all elements with the IDs of the elements they are waiting for, and
+       * the error roots.
        *
-       * Traverses the dependency graph from the specified node, following "waiting for" edges.
-       * A node is returned as a root cause as in find_error_roots(): if it has a problem that nothing it waits for explains,
-       * so a healthy node never is. A genuine error of its own makes it a root cause even while it also depends on something
-       * else, in which case traversal continues past it to find further root causes down the chain too.
-       * A topic is handled as in find_error_roots().
-       * If a genuine dependency loop is encountered (see \ref DFS()), every element that is a
-       * member of that loop is returned as well, not just one representative -- so a 3-element
-       * cycle with no genuine error anywhere in it yields 3 root-cause entries, one per member.
-       *
-       * \param node_id             The node to trace dependencies for.
-       * \param loop_detected_out   If non-null, set to true when a cycle is detected.
-       * \return  Copies of root-cause element info as type-safe variants.
-       */
-      std::vector<element_info_t> find_dependency_roots(const node_id_t& node_id, bool* loop_detected_out = nullptr);
-
-      /**
-       * \brief Find all root-cause elements across the entire graph.
-       *
-       * A node is included if it has a problem (an error, a wait, or it is not reporting) that nothing it waits for explains:
-       * it has a genuine error (not only "waiting for", see \ref element_t::is_only_waiting_for()), it is not reporting
-       * and waits for nothing, or all it waits for are healthy (no-error, actively-reporting) nodes. A healthy node is never
-       * included, even if other elements wait for it (unlike in \ref find_roots()). As with
-       * \ref find_roots(), every element that is a member of a genuine dependency loop (no genuine error anywhere in the
-       * loop) is included too -- see \ref DFS().
+       * A node is an error root if it has a problem (an error, a wait, or it is not reporting) that nothing it waits for
+       * explains: it has a genuine error (not only "waiting for", see \ref element_t::is_only_waiting_for()), it is not
+       * reporting and waits for nothing, or all it waits for are healthy (no-error, actively-reporting) nodes. A healthy
+       * node is never a root, even if other elements wait for it. Every member of a dependency loop is a root too -- see
+       * \ref DFS().
        *
        * A topic that nodes are waiting for is a root if its expected publisher is unknown, not in the graph, or healthy
-       * (reporting without errors); it is then returned once per waiting node, attributed to that node (\ref
+       * (reporting without errors); it is then listed once per waiting node, attributed to that node (\ref
        * topic_info_t::source_node). If the expected publisher has errors, is waiting for something or is not reporting,
-       * the publisher's roots are returned instead.
-       *
-       * \return  Copies of the elements whose problems are not explained by what they wait for.
-       */
-      std::vector<element_info_t> find_error_roots();
-
-      /**
-       * \brief Takes a snapshot of the whole graph: all elements with the IDs of the elements they are waiting for, which of
-       * them are error roots and the roots themselves (as \ref find_error_roots() returns them).
+       * the publisher's roots are listed instead.
        *
        * \return  The snapshot.
        */
       graph_t get_graph();
 
       /**
-       * \brief Find all root elements (elements that are not exclusively waiting for something else).
-       *
-       * An element is excluded only if all of its errors are "waiting for" dependencies (see \ref
-       * element_t::is_only_waiting_for()); an element with at least one genuine
-       * error, or with no dependency at all, is always included. Every element that is a member of
-       * a genuine dependency loop (no genuine error anywhere in the loop) is included too,
-       * consistent with \ref find_dependency_roots() -- otherwise such a loop would vanish from the
-       * result entirely; see \ref DFS() for how a genuine loop is distinguished from mere
-       * reconvergence.
-       *
-       * A topic is handled as in find_error_roots().
-       *
-       * \return  Copies of root element info as type-safe variants.
-       */
-      std::vector<element_info_t> find_roots();
-
-      /**
-       * \brief Find all leaf elements (elements that nothing else in the graph depends on).
-       *
-       * An element is a leaf if no other element is waiting for it, i.e. its \c parents list is
-       * empty.
-       *
-       * \return  Copies of leaf element info as type-safe variants.
-       */
-      std::vector<element_info_t> find_leaves();
-
-      /**
-       * \brief Find an element by topic name.
-       *
-       * Topic elements exist while a node waits for the topic (they are removed when the graph is next queried after
-       * that). If nodes expect the topic from different publishers, the topic has one element per expected publisher;
-       * the first one is returned.
-       *
-       * \param topic_name  The topic name to search for.
-       * \return  A copy of the element info, or std::nullopt if not found.
-       */
-      std::optional<element_info_t> find_element(const std::string& topic_name);
-
-      /**
-       * \brief Find an element by node ID.
-       * \param node_id  The node ID to search for.
-       * \return  A copy of the element info, or std::nullopt if not found.
-       */
-      std::optional<element_info_t> find_element(const node_id_t& node_id);
-
-      /**
        * \brief Add or update an element from a received ROS message.
        *
        * If an element with the same source node already exists, its errors and timestamp
-       * are updated. Otherwise, a new element is created and any dependency edges implied
-       * by the errors are added to the graph.
+       * are updated. Otherwise, a new element is created. The edges implied by the errors
+       * are added when the graph is next queried.
        *
        * \param msg  The received ErrorgraphElement message.
-       * \return  A copy of the added or updated element info.
        */
-      element_info_t add_element_from_msg(const errorgraph_element_msg_t& msg);
+      void add_element_from_msg(const errorgraph_element_msg_t& msg);
     };
 
   } // namespace errorgraph
