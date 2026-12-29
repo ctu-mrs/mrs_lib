@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <iterator>
 #include <memory>
 #include <mutex>
 #include <random>
+#include <thread>
 
 #if USE_ROS_TIMER == 1
 using TimerType = mrs_lib::ROSTimer;
@@ -145,7 +147,8 @@ namespace mrs_lib
     {
       shared_->publish();
       shared_->timer->stop();
-      shared_->clock->sleep_for(std::chrono::duration<double>(1.0));
+      // not by the ROS clock, the simulated time may not be running
+      std::this_thread::sleep_for(std::chrono::seconds(1));
       rclcpp::shutdown();
       exit(1);
     }
